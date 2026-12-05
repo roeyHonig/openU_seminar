@@ -81,6 +81,21 @@ Easy access to, and management of, data is essential for many mobile apps. Local
 
 Despite the benefits that local databases offer to developers, there are costs that come with database usage. Studies have found that local database services are among the top three resource-consuming services on mobile devices [32, 34]. Although all kinds of database interactions can be resource intensive, certain usage patterns can be especially problematic. According to a recent study [37], bad programming practices in using database operations, also known as **SQL antipatterns**, can have significant impact on the mobile app's resource consumption, including runtime and energy. In addition to performance issues, SQL antipatterns can undermine the security of mobile apps, for example by causing SQL injection or information leakage vulnerabilities [26, 66].
 <!-- TODO: Please explain to me in short what is SQL injection -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What SQL injection is and how it relates to database queries in SAND
+</summary>
+
+<p style="color:red;">
+Q: What is SQL injection in short?
+</p>
+
+**SQL injection (SQLi)** is a security vulnerability that occurs when untrusted user or external input is concatenated or interpolated directly into a SQL statement without proper sanitization or parameterization[cite: 1]. This allows an attacker to manipulate the structure or logic of the SQL query executed by the database—potentially reading unauthorized data, modifying or deleting database records, or bypassing authentication checks.
+
+In the context of **SAND**, this is specifically captured by the **Vulnerable-Query (VQ)** antipattern (and closely related to **Not-Using-Parameterized-Query (PQ)**), where input from an untrusted source (such as user-controlled text or APIs listed in Susi) flows into a dynamically constructed SQL string[cite: 1].
+
+</details>
 Although there is great value in detecting SQL antipatterns in mobile apps given the widespread use of local databases, designing a precise and efficient detector for this problem domain is nontrivial. The first challenge is the need to model SQL statements. Dynamically constructed string-based SQL statements are prevalent in modern mobile apps [38]. Such SQL statements are built through a sequence of string operations (like concatenation), and may vary across different code paths. Beyond SQL statements, there are other aspects that need to be modeled. As one example, an antipattern that concerns inefficient database writes requires reasoning about loops and transactions, which are challenging to model effectively [17]. The modeling needs that arise from the problem domain of local database usage, and the varying aspects that different antipatterns touch on (security, performance, reliability, and so on), motivate domain-specific abstractions. The goal of such abstractions is to encapsulate modeling complexities that stem from application/database interactions, so that antipatterns can be specified easily and accurately.
 
 We present **SAND (SQL Antipattern Detection)**, an extensible analysis approach powered by a novel set of abstractions, which is able to check — with high accuracy and efficiency — for all known antipatterns. Thanks to the separation between specification of SQL antipatterns and the underlying abstractions, SAND can be extended with additional antipatterns as these are discovered.

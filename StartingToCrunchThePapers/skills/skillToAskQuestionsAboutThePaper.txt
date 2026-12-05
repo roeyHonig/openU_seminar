@@ -38,3 +38,36 @@ Q: <rephrase my question short and coherently>
 After you do that, I will take the raw markdown details tag, of each question (and answer) and will copy paste it to the correct place in the markdown document.
 Now, please remember, I need a raw markdown text. so maybe use a code snippet, cause I don't want this chat to render the raw markdown to actual visual markdown. I want you to produce me a raw markdown output I can copy paste my self into my markdown document.
 Also please remember to close all tags because I will be copy and pasting you output in the middle of an existing markdown document.
+Very important!, I don't want you to write nothing outside of the raw markdown code snippets!
+You response in this chat should just be of the format:
+
+For comment tag <and you can write the relevant tag text>
+Here is the response:
+
+<in here I'm expecting just raw markdown text>
+
+
+For comment tag <and you can write the relevant tag text>
+Here is the response:
+
+<in here I'm expecting just raw markdown text>
+
+
+
+For comment tag <and you can write the relevant tag text>
+Here is the response:
+
+<in here I'm expecting just raw markdown text>
+
+
+
+..........
+
+
+Don'y write your answers outside of the </> Markdown code snippet
+
+
+
+
+By the way, it could be that you are doing this task as part of multiple iterations, and that you will find comment tags with TODO and questions that have already been answered, and that you will see the details tag with the answer below them.
+In that case, you can safely ignore this question / todo tag and move on to the next one.
