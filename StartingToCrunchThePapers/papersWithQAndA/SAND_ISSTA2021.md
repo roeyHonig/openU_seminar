@@ -84,16 +84,40 @@ Despite the benefits that local databases offer to developers, there are costs t
 <details style="color:blue;">
 
 <summary>
-In Depth --- What SQL injection is and how it relates to database queries in SAND
+In Depth --- Examples of vulnerable string-concatenated SQL vs. safe parameterized queries
 </summary>
 
 <p style="color:red;">
-Q: What is SQL injection in short?
+Q: Can you show SQL code snippets illustrating SQL injection?
 </p>
 
-**SQL injection (SQLi)** is a security vulnerability that occurs when untrusted user or external input is concatenated or interpolated directly into a SQL statement without proper sanitization or parameterization[cite: 1]. This allows an attacker to manipulate the structure or logic of the SQL query executed by the database—potentially reading unauthorized data, modifying or deleting database records, or bypassing authentication checks.
+Below is a **vulnerable** example where untrusted `userInput` is concatenated directly into the SQL string (similar to the query style in Listing 1 of the paper):
 
-In the context of **SAND**, this is specifically captured by the **Vulnerable-Query (VQ)** antipattern (and closely related to **Not-Using-Parameterized-Query (PQ)**), where input from an untrusted source (such as user-controlled text or APIs listed in Susi) flows into a dynamically constructed SQL string[cite: 1].
+```java
+String userInput = text.getText().toString();
+String sql = "SELECT id, name, grade FROM students WHERE name = '" + userInput + "'";
+Cursor cursor = database.rawQuery(sql, null);
+```
+
+If an attacker enters `' OR '1'='1`, the resulting SQL statement becomes:
+
+```sql
+SELECT id, name, grade FROM students WHERE name = '' OR '1'='1'
+```
+
+Because `'1'='1'` is always true, the `WHERE` clause evaluates to true for every row, exposing all records in the `students` table. Even worse, if the API allows multiple statements or stacked queries, input like `'; DROP TABLE students; --` attempts to alter or destroy database data.
+
+By contrast, using **parameterized queries** (avoiding the **Not-Using-Parameterized-Query (PQ)** and **Vulnerable-Query (VQ)** antipatterns) keeps SQL structure separate from untrusted data values:
+
+```java
+String userInput = text.getText().toString();
+Cursor cursor = database.rawQuery(
+    "SELECT id, name, grade FROM students WHERE name = ?",
+    new String[]{ userInput }
+);
+```
+
+With a parameterized query, `' OR '1'='1` is treated strictly as a literal string value to match against `name`, rather than executable SQL syntax.
 
 </details>
 Although there is great value in detecting SQL antipatterns in mobile apps given the widespread use of local databases, designing a precise and efficient detector for this problem domain is nontrivial. The first challenge is the need to model SQL statements. Dynamically constructed string-based SQL statements are prevalent in modern mobile apps [38]. Such SQL statements are built through a sequence of string operations (like concatenation), and may vary across different code paths. Beyond SQL statements, there are other aspects that need to be modeled. As one example, an antipattern that concerns inefficient database writes requires reasoning about loops and transactions, which are challenging to model effectively [17]. The modeling needs that arise from the problem domain of local database usage, and the varying aspects that different antipatterns touch on (security, performance, reliability, and so on), motivate domain-specific abstractions. The goal of such abstractions is to encapsulate modeling complexities that stem from application/database interactions, so that antipatterns can be specified easily and accurately.
