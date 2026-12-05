@@ -13,6 +13,52 @@
 Local databases underpin important features in many mobile applications, such as responsiveness in the face of poor connectivity. However, failure to use such databases correctly can lead to high resource consumption or even security vulnerabilities.
 
 We present **SAND**, an extensible static analysis approach that checks for misuse of local databases, also known as **SQL antipatterns**, in mobile apps. SAND features novel abstractions for common forms of application/database interactions, which enables concise and precise specification of the antipatterns that SAND checks for. To validate the efficacy of SAND, we have experimented with a diverse suite of 1,000 Android apps. We show that the abstractions that power SAND allow concise specification of all the known antipatterns from the literature (12-74 LOC), and that the antipatterns are modeled accurately (99.4-100% precision). As for performance, SAND requires on average 41 seconds to complete a scan on a mobile app.
+<!-- TODO: What are these anti-patterns from the literature?, where are they listed?, is this refereeing a different paper listed in the references of this paper and if so, I would like you to point me out tot the source cause I would like to add it to my final summary of this paper -->
+
+<details style="color:blue;">
+
+<summary>
+In Depth --- The 11 SQL Antipatterns targeted by SAND and their original research source
+</summary>
+
+<p style="color:red;">
+Q: What are the SQL antipatterns mentioned in the paper, where are they listed, and what is their original source?
+</p>
+
+The SQL antipatterns targeted by SAND are derived from reference [37] in the paper's bibliography:
+
+Y. Lyu, A. Alotaibi, and W. G. J. Halfond. 2019. *Quantifying the Performance Impact of SQL Antipatterns on Mobile Applications*. In Proceedings of the 2019 IEEE International Conference on Software Maintenance and Evolution (ICSME), pages 53–64.
+
+DOI: https://doi.org/10.1109/ICSME.2019.00015
+
+The SAND paper explicitly lists these antipatterns in Table 1, Section 3, and implements detection rules for all eleven of them:
+
+1. **Unbatched-Writes (UW):** Performing multiple database write operations inside a loop without wrapping them in a transaction.
+
+2. **Not-Merging-Projection-Predicates (MPP):** Executing multiple similar SELECT queries that differ only in the columns they retrieve, instead of merging them into one query.
+
+3. **Not-Merging-Selection-Predicates (MSP):** Executing multiple similar SELECT queries that differ only in their filtering conditions, instead of combining those conditions into one query.
+
+4. **Loop-to-Join (LJ):** Performing repeated database queries inside a loop when the same operation could potentially be expressed as a single query using a JOIN.
+
+5. **Vulnerable-Query (VQ):** Constructing SQL statements using untrusted external input, potentially exposing the application to SQL injection.
+
+6. **Not-Using-Parameterized-Query (PQ):** Dynamically inserting data values directly into SQL strings instead of using parameterized queries.
+
+7. **Not-Caching (NC):** Executing identical database queries repeatedly instead of caching and reusing their results.
+
+8. **Unnecessary-Column-Retrieval (UCR):** Retrieving database columns that the application never actually uses.
+
+9. **Unnecessary-Row-Retrieval (URR):** Retrieving rows that are subsequently used only to determine a condition, when that condition could potentially be evaluated directly in the database.
+
+10. **Unbounded-Query (UQ):** Executing queries that retrieve potentially unlimited numbers of records without an appropriate limit.
+
+11. **Readable-Password (RP):** Storing or comparing passwords in readable, unencrypted form in database operations.
+
+These antipatterns cover different aspects of database misuse, including performance inefficiencies, excessive resource consumption, and security vulnerabilities.
+
+</details>
+
 
 ## CCS CONCEPTS
 
@@ -34,7 +80,7 @@ Yingjun Lyu, Sasha Volokh, William G. J. Halfond, and Omer Tripp. 2021. SAND: A 
 Easy access to, and management of, data is essential for many mobile apps. Local databases, such as SQLite [18], store data directly on the mobile device. This improves the app's reliability and responsiveness, especially when the underlying mobile device does not have a reliable connection. These benefits have led to the widespread use of local databases. In fact, a recent study found that nearly 60% of mobile apps make use of local databases as part of their implementation [38].
 
 Despite the benefits that local databases offer to developers, there are costs that come with database usage. Studies have found that local database services are among the top three resource-consuming services on mobile devices [32, 34]. Although all kinds of database interactions can be resource intensive, certain usage patterns can be especially problematic. According to a recent study [37], bad programming practices in using database operations, also known as **SQL antipatterns**, can have significant impact on the mobile app's resource consumption, including runtime and energy. In addition to performance issues, SQL antipatterns can undermine the security of mobile apps, for example by causing SQL injection or information leakage vulnerabilities [26, 66].
-
+<!-- TODO: Please explain to me in short what is SQL injection -->
 Although there is great value in detecting SQL antipatterns in mobile apps given the widespread use of local databases, designing a precise and efficient detector for this problem domain is nontrivial. The first challenge is the need to model SQL statements. Dynamically constructed string-based SQL statements are prevalent in modern mobile apps [38]. Such SQL statements are built through a sequence of string operations (like concatenation), and may vary across different code paths. Beyond SQL statements, there are other aspects that need to be modeled. As one example, an antipattern that concerns inefficient database writes requires reasoning about loops and transactions, which are challenging to model effectively [17]. The modeling needs that arise from the problem domain of local database usage, and the varying aspects that different antipatterns touch on (security, performance, reliability, and so on), motivate domain-specific abstractions. The goal of such abstractions is to encapsulate modeling complexities that stem from application/database interactions, so that antipatterns can be specified easily and accurately.
 
 We present **SAND (SQL Antipattern Detection)**, an extensible analysis approach powered by a novel set of abstractions, which is able to check — with high accuracy and efficiency — for all known antipatterns. Thanks to the separation between specification of SQL antipatterns and the underlying abstractions, SAND can be extended with additional antipatterns as these are discovered.
