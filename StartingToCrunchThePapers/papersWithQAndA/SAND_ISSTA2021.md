@@ -1,3 +1,4 @@
+<!-- TODO: placeholder comment -->
 # SAND: A Static Analysis Approach for Detecting SQL Antipatterns
 
 **Authors:** Yingjun Lyu, Sasha Volokh, William G. J. Halfond, Omer Tripp
@@ -125,16 +126,114 @@ Although there is great value in detecting SQL antipatterns in mobile apps given
 We present **SAND (SQL Antipattern Detection)**, an extensible analysis approach powered by a novel set of abstractions, which is able to check — with high accuracy and efficiency — for all known antipatterns. Thanks to the separation between specification of SQL antipatterns and the underlying abstractions, SAND can be extended with additional antipatterns as these are discovered.
 
 We have implemented a prototype version of SAND for the Android platform, where the abstractions take the form of Java types and methods. Our evaluation — consisting of all of the 11 SQL antipattern rules reported in a recent survey [37], and a suite of 1,000 Android apps — indicates that SAND is effective and efficient. The detection rules can be compactly expressed using 12–74 lines of fairly straightforward Java code, which validates the efficacy of the abstractions we chose and gives hope that future antipatterns can also be specified with relative ease. At the same time, the rules yield thousands of instances of SQL antipatterns in 38% of the subject apps with ≥99.4% precision. SAND is able to identify more true positives than existing techniques given the same detection rules. Its performance is also encouraging. Running all of the 11 detectors requires an average of 41 seconds per app.
+<!-- TODO: I need some clarification regarding this sentence: "where the abstractions take the form of Java types and methods", what exactly are they talking about?, I mean, later in this paper, we are introduced to the actual mathematical formats that are the abstractions. Do they mean they modelled this mathematical functions in java code and wrapped them in certain class?, is that the framework they eventually build to implement SAND? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- How SAND's mathematical abstractions map to Java types, methods, and Soot/Jimple
+</summary>
+
+<p style="color:red;">
+Q: What does "where the abstractions take the form of Java types and methods" mean, and how does it relate to the mathematical definitions and SAND's implementation?
+</p>
+
+Yes—the mathematical tuples and functions in Sections 4.1 and 4.2 are the formal specifications of SAND's abstractions, and in the implementation (Section 4.4) the authors realize those abstractions as Java types and methods that detector writers call.
+
+Specifically:
+* **Formal abstractions vs. Java API:** Concepts like a silica tuple $\langle p, r \rangle$ and functions such as `getSQLModel`, `find`, `getDefSet`, `getUseSet`, `getReachableSet`, `getLoopSet`, `getControlDependenceSet`, and `getTransactionSet` are defined mathematically in the paper so the analysis logic is unambiguous. In code, those concepts are exposed as Java types/classes and methods so antipattern detectors can be written in standard Java (12–74 LOC per detector) without learning a domain-specific query language.
+* **Underlying framework:** SAND is built on top of the **Soot** static analysis framework (converting Android binaries into **Jimple** bytecode) and extends the **Violist** string analysis IR along with analyses for control flow, loops (Region Trees), control dependence, cursor taint/column tracking, and nested transactions.
+* **Open-source implementation:** The authors released this implementation under Apache v2.0 at `https://github.com/USC-SQL/SAND`.
+
+</details>
+<!-- TODO: when it says "given the same detection rules", I wonder, how exactly did they gave the other technics the same detector rules to make the compartment valid? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- How SAND compared against prior antipattern detectors using modified assumptions
+</summary>
+
+<p style="color:red;">
+Q: How did the authors compare SAND against existing techniques "given the same detection rules" to make the evaluation fair?
+</p>
+
+Many original antipattern detectors from prior work were either unavailable or built for different languages/platforms (such as Ruby, PHP, web ORMs, or SQL query logs) or made simplifying assumptions like hard-coded SQL strings or one-to-one ORM mappings.
+
+To keep the comparison controlled on the same 1,000 Android apps and the same antipattern detection rules (Section 6.1.1 and Section 5):
+* The authors kept the **same high-level antipattern detection rules** (Table 1 / Equations 1–10), rather than changing what antipattern was being checked.
+* They **configured/modified SAND's underlying analyses** to match the restrictive assumptions of each original technique (for example, restricting query modeling to hard-coded strings or one-to-one API-to-SQL mappings where the original detector assumed that).
+* Where an original technique did not make assumptions about how SQL statements were constructed (marked **N/A** in Table 3, such as VQ, PQ, URR, and RP), there was no difference in accuracy from restricting SQL construction modeling.
+
+This shows how much of SAND's true-positive gain comes from modeling dynamic string construction, inter-procedural call chains, and database/program relationships rather than changing the rule definitions themselves.
+
+</details>
+
 
 The structure of this paper is as follows. Background information is introduced in Section 2. The details of our abstractions are illustrated in Section 3 and Section 4. The detectors are explained in Section 5. The results of our evaluation are reported in Section 6. The threats to the validity of our evaluation are discussed in Section 7. Lastly, we discuss related work in Section 8 and conclude our paper in Section 9.
 
 ## 2 BACKGROUND
 
 SQL is a domain-specific language used to access and manipulate databases. It is the dominant language to interact with databases [50], including in particular SQLite. SQL terminology that we use throughout the rest of the paper includes **projection**, which chooses a subset of columns (or expressions) according to criteria on their attributes, and **selection**, which ranges over rows.
+<!-- TODO: I need some clarifications, in very short, tell me a little bit about sqlLite and how it differs from SQL -->
+<details style="color:blue;">
 
+<summary>
+In Depth --- SQLite vs. SQL: an embedded database engine vs. a query language
+</summary>
+
+<p style="color:red;">
+Q: What is SQLite briefly, and how does it differ from SQL?
+</p>
+
+**SQL** (Structured Query Language) is a **language** used to define, query, and manipulate relational data. **SQLite** is an actual **database engine/library** that stores data locally in a file on the device (such as an Android phone) and executes SQL statements.
+
+Key differences:
+* **Language vs. implementation:** SQL is the syntax/standard (used across systems like PostgreSQL, MySQL, and SQLite); SQLite is a lightweight, serverless, embedded database engine that uses SQL.
+* **Server vs. local file:** Traditional client-server databases run a separate database server process over a network, whereas SQLite embeds directly into the application and reads/writes directly to the app's local storage on the device.
+
+</details>
 In Table 1, we show a list of SQL antipatterns from the literature. The full definition, rationale, and related techniques for these SQL antipatterns can be found in a recent literature survey [37].
 
 A local database reads from, and writes to, the device's file system. In the Android ecosystem, SQLite has become the most common local database service. It is used in over 90% of all Android apps that make use of a local database service [38]. The Android runtime allows developers to manage a SQLite database using the class `SQLiteDatabase`. Two types of API signatures are provided in this class to interact with a database (read or modify its contents). The first type allows an entire SQL statement to be specified as a raw string that is passed as a parameter to the API, as shown at line 13 of Listing 1. The second type of signature predetermines the type of a database command, such as SELECT, and allows different parts of the command to be specified as arguments, as shown at line 4 of Listing 1. Internally, APIs that follow the second type combine the parameters through string concatenations and convert them into a complete SQL statement in the form of a raw string. We refer to the program locations that perform API invocations to issue SQL commands to the database as **database interaction points**.
+<!-- TODO: small clarification about the line of code in "line 13 of Listing 1" , it says: database.execSQL("INSERT INTO reg (id) VALUES (" + id + ")");   I understand this is an example for directly executing an SQL statement, my question is, what exactly is INSERT INTO reg (id).   Wha exactly is going on there?-->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What INSERT INTO reg (id) VALUES (...) does in Listing 1
+</summary>
+
+<p style="color:red;">
+Q: What is `INSERT INTO reg (id)` doing in line 13 of Listing 1?
+</p>
+
+`INSERT INTO reg (id) VALUES (" + id + ")` is a SQL statement that **adds a new row** into a table named `reg`, populating only its `id` column with the value of the Java variable `id`.
+
+In Listing 1:
+* `INSERT INTO reg` specifies the target table (`reg`).
+* `(id)` specifies the column name in `reg` receiving the value.
+* `VALUES (...)` supplies the value to insert for that column.
+* Because `+ id +` is concatenated directly into the string inside a `for` loop (and inside a `while` loop), each iteration runs a separate `INSERT` statement—which is why the paper uses it to illustrate **Unbatched-Writes (UW)** and how SAND models string-built SQL with placeholder `X7`.
+
+</details>
+<!-- TODO: This is very important I believe very much later when the silicas will be introduced. I need to understand, when the authors of the paper write here "We refer to the program locations that perform API invocations to issue SQL commands to the database as database interaction points" what exactly is considered an interaction point and can that be dynamically inerpertate?, what I mean is, does the entire code chunk of listing 1 (meaning the entire main function) can be an interaction point? Or do we mean a rigid definition of only using 1 of the 2 API"s meaning the exact lines where we call "execSQL" or Cursor cursor = database.query() ?-->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What a "database interaction point" p is in SAND (and in Listing 1)
+</summary>
+
+<p style="color:red;">
+Q: Is a "database interaction point" an entire function/block or the specific API invocation site issuing a SQL command?
+</p>
+
+In SAND, a **database interaction point** $p \in D$ is the **specific program point (API invocation site) that issues a SQL command to the database**—not an entire method like `main()` or a whole code block.
+
+Specifically (Section 2 and Section 4.1):
+* It refers to the program locations invoking database APIs (such as `SQLiteDatabase` methods in Android) that pass either a raw SQL string or structured command arguments to execute/query the database.
+* In **Listing 1**, the database interaction points are the specific calls that issue SQL commands—such as `database.query(...)` (line 4) and `database.execSQL(...)` (line 13)—rather than the entire `main()` method or surrounding `while`/`for`/`if` blocks.
+* Those surrounding loops, conditionals, transactions, and data flows are **not** part of $p$ itself; instead, SAND pairs $p$ with its SQL string model $r$ into a silica $\langle p, r \rangle$ and analyzes relationships around $p$ using functions like `getLoopSet(p)`, `getTransactionSet(p)`, `getReachableSet(p)`, `getDefSet(s)`, and `getUseSet(s)`.
+* Because SAND is a **static analysis** (built on Soot/Jimple and Violist), $p$ is identified statically at API call sites (with potential SQL variants/external inputs captured in $r$ and placeholders), rather than being dynamically interpreted at runtime.
+
+</details>
 
 There are two ways to select which columns to return in SQL. The first way is to explicitly specify the columns. For example, "SELECT id, name, grade FROM students". The second way is to use the "SELECT *" syntax, which implicitly selects all the columns from the table. After issuing the query, cursors are used to store the data retrieved from the database. Applications interact with the cursor object to iterate over the rows of the result (line 5 of Listing 1), and read the columns (line 7 of Listing 1). Retrieving a desired column from the cursor object is achieved by specifying the column index or column name. For example, at line 7 of Listing 1, the index zero is used to retrieve the first read column, id.
 
