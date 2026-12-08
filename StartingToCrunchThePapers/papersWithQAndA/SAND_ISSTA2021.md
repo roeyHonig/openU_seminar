@@ -243,9 +243,136 @@ Our approach, SAND, provides abstractions for many different types of applicatio
 
 To address this challenge requires us to decide which application/database relationships should be represented as abstractions. These chosen abstractions ultimately determine the degree to which SAND is able to cover the full spectrum of SQL antipatterns, and so a rigorous process is needed. To this end, we analyzed the complete list of SQL antipatterns and their corresponding detectors, as described in a literature review [37]. These detectors, and their underlying algorithms, contain information about what to analyze and how to analyze the database access code. These are strong hints as to what should be included in the abstraction.
 
-The process of identifying important application/database relationships can be divided into three steps. First, given a SQL antipattern, we identified the detection rules proposed by its existing detectors. These rules do not include the details of the detectors' underlying analyses, but describe how those detectors judge whether a given database access code matches the antipattern. Second, given the detection rules, we extracted the application/database relationships that were analyzed by each rule. Finally, we categorized the extracted application/database relationships based on their type.
+The process of identifying important application/database relationships can be divided into three steps. First, given a SQL antipattern, we identified the detection rules proposed by its existing detectors. These rules do not include the details of the detectors' underlying analyses, but describe how those detectors judge whether a given database access code matches the antipattern. Second, given the detection rules, we extracted the application/database relationships that were analyzed by each rule. Finally, we categorized the extracted application/database relationships based on their type.<!-- TODO: explain to me the 3rd step - "we categorized the extracted application/database relationships based on their type" -->
+<details style="color:blue;">
 
-Following these three steps, we analyzed each of the SQL antipatterns and their detectors. The results of the first two steps are summarized in Table 1, where we show the detection rules and the corresponding application/database relationships. The results of the third step are summarized in Table 2. Each column represents one category of application/database relationships. Each row represents how an antipattern's relationships (the items in the third column of Table 1) map to the general categories of application-database relationships. There are seven different kinds of application-database relationships. These are: (1) SQL statements; (2) data dependencies with respect to an SQL statement's input and (3) output; (4) reachability relationships; (5) loops; (6) control dependencies; and (7) transactions. This set of important application/database relationships forms the basis for the design of the SAND abstractions.
+<summary>
+In Depth --- Step 3 of the process: sorting the extracted relationships into 7 reusable categories (Table 1 to Table 2)
+</summary>
+<p style="color:red;">
+Q: What does the third step, "we categorized the extracted application/database relationships based on their type", actually mean, and what is it used for?
+</p>
+
+**Short version.** After steps 1 and 2, the authors have a free-text list of "things a detector needs to know" for each of the 11 antipatterns (the third column of Table 1). Many of these phrases are the same kind of fact, worded slightly differently for different antipatterns. Step 3 groups every phrase into a bucket according to *what kind of program/database fact it is about*. Seven buckets come out of this, and they become the seven columns of Table 2. Each bucket later turns into one reusable abstraction in Section 4.
+
+### The three steps as a pipeline
+
+| Step | What the authors did | Where the result is shown |
+|------|----------------------|---------------------------|
+| 1 | For each antipattern, collected the *detection rule* used by existing detectors in the literature (only the rule, not the internals of the tool). | Table 1, column 2 |
+| 2 | From each rule, extracted the *application/database relationships* the rule has to reason about (e.g. "is this write inside a loop?", "are these two queries identical except for the SELECT list?"). | Table 1, column 3 |
+| 3 | Looked across all 11 lists and grouped the extracted relationships by their *kind*. | Table 2 |
+
+### What "based on their type" means here
+
+"Type" here means the kind of relationship, for example "a fact about the SQL text", "a fact about loops", or "a fact about transactions". Do not confuse it with the phrase "the type of the SQL statements" in Table 1, which means SELECT vs INSERT vs UPDATE vs DELETE. That phrase is itself one of the items being categorized.
+
+Step 2 produces phrases like these:
+
+- "The type of the SQL statements" (appears in UW, MPP, MSP, LJ, NC, UCR, URR)
+- "The concrete SQL statements" (MPP, MSP, NC, UQ, RP)
+- "The control flow relationship between the program point that issues the SQL statement and the loops" (UW, LJ, UQ)
+- "The data flow of the output of the SQL statements" (LJ, UCR, URR, UQ)
+
+Step 3 notices that these recur and that several are facts about the same thing. For example, "type of statement", "concrete statement", "projection predicates" and "data values" are all facts about the SQL string itself, so they go into one bucket called *SQL statements*. On the other hand, "relationship with loops", "relationship with open transactions" and "dependence on an if-branch" are all control-flow-ish, but each needs a different analysis (region trees, a nesting counter, control dependence analysis). So they are kept as three separate buckets.
+
+### Worked examples
+
+**Unbatched-Writes (UW)** has three relationships in Table 1:
+
+1. type of the SQL statement goes to the **SQL statements** bucket
+2. control flow with respect to loops goes to the **Loop** bucket
+3. control flow with respect to open transactions goes to the **Transaction** bucket
+
+This is exactly the UW row of Table 2: SQL stmts = (1), Loop = (2), Transaction = (3).
+
+**Loop-to-Join (LJ)** has four relationships:
+
+1. type of the SQL statement goes to **SQL statements**
+2. data flow of the output goes to **Output use**
+3. reachability between the two interaction points goes to **Reach**
+4. control flow with respect to loops goes to **Loop**
+
+### How to read Table 2
+
+- Columns are the categories (the abstractions SAND must provide).
+- Rows are the antipatterns.
+- The number in a cell is **not** the category number. It is the index of the item in that antipattern's own third column of Table 1. A blank cell means the antipattern does not need that category.
+
+Counting the filled cells per column shows how general each category is:
+
+| Category | # antipatterns that need it |
+|----------|-----------------------------|
+| SQL stmts | 10 of 11 (all but VQ) |
+| Output use | 4 (LJ, UCR, URR, UQ) |
+| Reach | 4 (MPP, MSP, LJ, NC) |
+| Input def | 3 (VQ, PQ, RP) |
+| Loop | 3 (UW, LJ, UQ) |
+| Ctrl dep | 1 (URR) |
+| Transaction | 1 (UW) |
+
+### Why the authors do this
+
+- **It turns 11 custom analyses into a small shared vocabulary.** Each category is implemented once (Section 4) and reused by every detector that needs it, which is also why caching analysis results works well (Section 4.3).
+- **It is the basis of the extensibility claim.** A future antipattern can be specified concisely if it only needs these seven kinds of relationships.
+- **It is bottom-up and driven by the literature.** The categories are not invented in the abstract. They come from what existing detectors actually analyze.
+
+### Caveat worth noting in your summary
+
+Section 7 (Threats to Validity) says SAND can handle new antipatterns "as long as our vocabulary of abstractions is adequate". The seven categories are only as complete as the 11-antipattern survey [37] they were derived from. A new antipattern needing a different kind of fact (for example schema or index information) would require a new category and abstraction.
+
+</details>
+
+Following these three steps, we analyzed each of the SQL antipatterns and their detectors. The results of the first two steps are summarized in Table 1, where we show the detection rules and the corresponding application/database relationships. The results of the third step are summarized in Table 2. Each column represents one category of application/database relationships. Each row represents how an antipattern's relationships (the items in the third column of Table 1) map to the general categories of application-database relationships. There are seven different kinds of application-database relationships. These are: (1) SQL statements; (2) data dependencies with respect to an SQL statement's input and (3) output; (4) reachability relationships; (5) loops; (6) control dependencies; and (7) transactions. This set of important application/database relationships forms the basis for the design of the SAND abstractions.<!-- TODO: I'm a bit confused about the 7 steps ("These are: (1) SQL statements; (2) data dependencies with respect to an SQL statement's input and (3) output; (4) reachability relationships; (5) loops; (6) control dependencies; and (7) transactions."), especially 2,3 and 4, I don't exactly understand if 3 is the output, please list in a different row each item-->
+<details style="color:blue;">
+
+<summary>
+In Depth --- The 7 kinds of application/database relationships, one per row, with plain-language meaning of items 2, 3 and 4
+</summary>
+<p style="color:red;">
+Q: Can you list the 7 kinds of application/database relationships one per row, and explain especially (2) input data dependencies, (3) output data dependencies and (4) reachability?
+</p>
+
+**First, a small clarification.** These are 7 *kinds* (categories) of relationships, not 7 steps. The "steps" in this section of the paper are the three-step process (collect rules, extract relationships, categorize). Also, yes: **(3) is the output**. Items (2) and (3) are the two directions of data flow around one SQL statement, and (4) is a different thing entirely (ordering of execution, no data involved).
+
+All examples below use Listing 1 and the line numbers used in the paper's text.
+
+| # | Kind of relationship (Table 2 column) | The question it answers | Nature | Example from Listing 1 | Antipatterns that need it | SAND function (Section) |
+|---|---------------------------------------|-------------------------|--------|------------------------|---------------------------|-------------------------|
+| 1 | SQL statements (*SQL stmts*) | What SQL can be issued at this call site: its kind (SELECT/INSERT/...), its concrete text, its projection and selection predicates, its data values? | Facts about the SQL string itself | Line 4 issues `SELECT id, name, grade FROM students WHERE name = X3`. Line 13 issues `INSERT INTO reg (id) VALUES (X7)`. | UW, MPP, MSP, LJ, PQ, NC, UCR, URR, UQ, RP | `getSQLModel`, `find`, and the concrete-string set ψ (4.1) |
+| 2 | Data dependency on the statement's **input** (*Input def*) | Where do the values that get spliced into the SQL string come from? | Data flows **into** the SQL statement (traced backwards from the SQL string to the places its pieces were defined) | The placeholder X7 in the line 13 statement was defined at line 7 (`id = cursor.getInt(0)`). The placeholder X3 in line 4 comes from `userInput` (line 3, read from a text field). | VQ, PQ, RP | `getDefSet` (4.2.1) |
+| 3 | Data dependency on the statement's **output** (*Output use*) | After the query runs, what does the program do with the result: which columns does it use, where, and how? | Data flows **out of** the SQL statement (traced forwards from the returned cursor to its uses) | The line 4 query returns a cursor. Column `id` is used at line 8, giving the tuple ⟨line 8, id⟩. Columns `name` and `grade` are never used. | LJ, UCR, URR, UQ | `getUseSet` (4.2.2) |
+| 4 | Reachability (*Reach*) | Can interaction point B execute *after* interaction point A in the control flow graph? | Pure execution ordering. No data needs to flow between them. | The line 13 statement is reachable from the line 4 query, so it is in `getReachableSet(line 4)`. | MPP, MSP, LJ, NC | `getReachableSet` (4.2.3) |
+| 5 | Loops (*Loop*) | Is this statement inside a loop, and which loops enclose it? | Control-flow structure (repetition) | Line 13 is enclosed by the loops with headers at line 5 (`while`) and line 11 (`for`). | UW, LJ, UQ | `getLoopSet` (4.2.4) |
+| 6 | Control dependencies (*Ctrl dep*) | Which `if`/`switch` branch decides whether this statement executes at all? | Guarding conditions | Line 13 is control dependent on lines 5, 8 and 11 being true: {⟨line 5, 1⟩, ⟨line 8, 1⟩, ⟨line 11, 1⟩}. | URR | `getControlDependenceSet` (4.2.5) |
+| 7 | Transactions (*Transaction*) | Which database transactions are open at the moment this statement runs? | Nested begin/end tracking | Line 13 is enclosed by the transaction opened at line 10 (`beginTransaction`). | UW | `getTransactionSet` (4.2.6) |
+
+### Items 2, 3 and 4 in plain words
+
+Think of one SQL statement as a box sitting in the middle of the program:
+
+- **(2) Input = what goes into the box.** The question is where the *strings and values used to build the SQL text* originated. For example: was a piece typed by the user, read from the network, or produced by an encryption API? That is what makes Vulnerable-Query (untrusted source), Not-Using-Parameterized-Query (a data value built dynamically) and Readable-Password (was the password value encrypted before it was put into the query?) detectable.
+- **(3) Output = what comes out of the box.** The question is what the program later does with the query *result* (the cursor and its columns). That is how Unnecessary-Column-Retrieval (selected but never used), Unnecessary-Row-Retrieval (the result is only used inside an `if`), Unbounded-Query (a loop iterates over the whole result) and Loop-to-Join (the result drives a loop that issues another query) are detected.
+- **(4) Reachability = the order of two boxes.** The question is only whether one SQL call site can run after another. No data is involved. MPP, MSP and NC look for *two queries that can run one after the other* and are nearly identical or identical. Without reachability you could compare any two queries in the app, even ones that can never run in the same execution.
+
+### How 2, 3 and 4 interact
+
+In Listing 1, the value `id` read from the first query's result (an *output use* at line 7) becomes the *input* X7 of the line 13 statement. That chain "output of statement A feeds the input of statement B" is exactly what Loop-to-Join looks for, combined with reachability (4) and loops (5). So the categories are separate abstractions, but detectors combine them.
+
+### Items 5 and 6, since they sound similar
+
+Both involve "conditions", but they answer different questions:
+
+- **Loops (5)** answers "can this run repeatedly?" It is needed for UW, LJ and UQ.
+- **Control dependence (6)** answers "which branch outcome guards this statement?" It is needed for URR, which asks whether all uses of the retrieved data sit under the same `if` branch.
+
+Note that in the paper's example the loop conditions on lines 5 and 11 also show up in the control dependence set, because a loop condition is also a guard.
+
+### Small inconsistency in the paper
+
+Section 4.2.2 says `getUseSet` is needed by "three SQL antipatterns" but lists four (LJ, UCR, URR, UQ). Table 2 confirms four antipatterns use the *Output use* category.
+
+</details>
 
 **Table 1: Antipatterns and their required abstracted information**
 
@@ -278,6 +405,79 @@ Following these three steps, we analyzed each of the SQL antipatterns and their 
 | URR | (1) | | (2) | | | (3) | |
 | UQ | (1) | | (2) | | (3) | | |
 | RP | (1) | (2) | | | | | |
+
+<!-- TODO: I'm a bit confused, it says there are 7 types of application database relationships, but both in table 1 and table 2 I don't see #5, #6 or #7 mentions at all. Can you explain to me? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Where categories 5, 6 and 7 (Loops, Control dependencies, Transactions) are hiding in Tables 1 and 2
+</summary>
+<p style="color:red;">
+Q: The text lists 7 kinds of application/database relationships, but I cannot find #5, #6 or #7 in Table 1 or Table 2. Where are they?
+</p>
+
+**Short answer.** They are there, but never as numbers 5, 6, 7. The numbers in the paper's text (1 to 7) are positions in the list of categories. In Table 2 those categories appear as the **seven column headings**, and the numbers written inside the cells mean something different. This is easy to misread.
+
+### Two different numbering systems
+
+| Numbering | Where | What it counts |
+|-----------|-------|----------------|
+| (1) to (7) in the sentence "There are seven different kinds..." | Text before Table 1 | The 7 **categories** |
+| (1), (2), (3), (4) inside the cells of Table 2 | Table 2 | The **index of an item in that antipattern's own row of Table 1** (column 3). It restarts for every antipattern, and the maximum is 4 (for LJ). |
+
+So a "(2)" in Table 2 is never "category 2". It means "the second item in this antipattern's relationship list in Table 1".
+
+### Mapping the 7 categories to the Table 2 columns
+
+The columns of Table 2 are in the same order as the list in the text:
+
+| Category # in the text | Table 2 column heading |
+|------------------------|------------------------|
+| 1. SQL statements | SQL stmts |
+| 2. Data dependency on input | Input def |
+| 3. Data dependency on output | Output use |
+| 4. Reachability | Reach |
+| 5. Loops | **Loop** |
+| 6. Control dependencies | **Ctrl dep** |
+| 7. Transactions | **Transaction** |
+
+So category 5 is the `Loop` column, category 6 is the `Ctrl dep` column, and category 7 is the `Transaction` column.
+
+### Where they are filled in Table 2
+
+| Column | Filled cells | Reading |
+|--------|--------------|---------|
+| Loop (5) | UW has (2), LJ has (4), UQ has (3) | The loop-related item is the 2nd item of UW's list, the 4th of LJ's, the 3rd of UQ's |
+| Ctrl dep (6) | URR has (3) | The 3rd item of URR's list |
+| Transaction (7) | UW has (3) | The 3rd item of UW's list |
+
+Example of reading the whole UW row: `UW | (1) | | | | (2) | | (3)`. Matching cells to the columns, (1) is under SQL stmts, (2) is under Loop, and (3) is under Transaction. So UW's three Table 1 items are: SQL statement type, relation to loops, relation to open transactions. That is what Table 1 says for UW.
+
+### Where they are in Table 1
+
+Table 1 never uses the words "category 5/6/7". It describes them in prose, and the wording can be misleading:
+
+| Category | How Table 1 phrases it | Antipattern(s) |
+|----------|------------------------|----------------|
+| 5. Loops | "The control flow relationship between the program point that issues the SQL statement and the loops" | UW (2), LJ (4), UQ (3, worded as the program points where the output is used and the loops) |
+| 6. Control dependencies | "The control dependence relationship between the program points" | URR (3) |
+| 7. Transactions | "The control flow relationship between the program point that issues the SQL statement and the open transactions" | UW (3) |
+
+Notice that Table 1 uses the phrase "control flow relationship" for both loops and transactions. You can only tell the category apart by the last words ("the loops" vs "the open transactions"). This is part of why they are hard to spot.
+
+### Confirmation from Section 4.2
+
+The later subsections use the same "antipattern-number" shorthand and confirm the mapping:
+
+- 4.2.4 (`getLoopSet`) says it addresses "Unbatched-Writes-2, Loop-to-Join-4, and Unbounded-Query-3", which matches the Loop column.
+- 4.2.5 (`getControlDependenceSet`) says it is needed by Unnecessary-Row-Retrieval, which matches the Ctrl dep column.
+- 4.2.6 (`getTransactionSet`) is illustrated with the transaction at line 10 of Listing 1 and is used for Unbatched-Writes, which matches the Transaction column.
+
+### Why three categories used by only one or two antipatterns still deserve abstractions
+
+Ctrl dep and Transaction are each needed by a single antipattern (URR and UW). Each still needs its own analysis, such as control dependence analysis for URR and a counter-based nested-transaction analysis for UW. Because the authors wanted to cover *all* known antipatterns, every category that appears gets its own abstraction, even a rare one.
+
+</details>
 
 ## 4 DESIGN OF THE ABSTRACTIONS
 
