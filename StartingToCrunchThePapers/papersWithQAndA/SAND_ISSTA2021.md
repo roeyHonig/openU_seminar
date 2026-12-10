@@ -487,7 +487,105 @@ Even with an appropriate set of application/database relationships identified, l
 
 The silica abstraction serves as a fundamental unit of SAND. It is a tuple ⟨p, r⟩, consisting of a database interaction point p, and a string model r that represents the possible SQL statements issued at p. For the ease of explanation, given a silica s, we use s.p and s.r to denote the two elements in the tuple. We define S to be the set of all silicas in an Application Under Test (AUT), R to be the set of all models, D to be the set of all database interaction points, and P to be the set of all program statements. In order to identify and analyze the silicas, we define two functions.
 <!-- TODO: please explain to me "and a string model r" , so does this mean the sql string query being excuted or potinetally can be executed if the API is the 2nd type of database API with certain methods already for certain queries ? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What the "string model r" in a silica ⟨p, r⟩ is: a symbolic description of every SQL string that can be issued at p
+</summary>
+<p style="color:red;">
+Q: What does "a string model r" mean in the silica tuple ⟨p, r⟩? Is it the SQL query that gets executed, including when the second type of database API (the one with predefined command types) is used?
+</p>
+
+**Short answer.** Your reading is essentially right, with two refinements:
+
+1. `r` is **not one string and nothing is executed**. SAND is a static analysis, so it never runs the app. `r` is a symbolic description of *all the SQL strings that could be issued* at the call site `p`.
+2. For the second API type, SAND **reconstructs the full SQL statement** from the meaning of the API method plus its arguments, even though the code never contains the complete SQL text.
+
+### The two halves of a silica
+
+| Part | Meaning | Analogy |
+|------|---------|---------|
+| `p` | **Where**: the database interaction point (the API call site) | The address of a mailbox |
+| `r` | **What**: the string model of the SQL that can be issued there | A description of every letter that can be dropped into that mailbox |
+
+### How `r` is built for each API type (Section 2 and 4.1.1)
+
+| API type | Example in Listing 1 | How `r` is built |
+|----------|----------------------|------------------|
+| Type 1: the whole SQL is passed as a raw string | line 13: `database.execSQL("INSERT INTO reg (id) VALUES (" + id + ")")` | The IR of the argument is used directly as `r`: `+ "INSERT INTO reg (id) VALUES (" (+ X7 ")")` |
+| Type 2: the command type is predetermined and the parts are passed as arguments | line 4: `database.query("students", new String[]{"id","name","grade"}, "name = " + userInput, ...)` | SAND combines the meaning of `query()` (it is a SELECT) with the IRs of the individual arguments into one IR: `SELECT id, name, grade FROM students WHERE name = X3` |
+
+The paper notes in Section 2 that type-2 APIs internally glue their parameters into a raw SQL string anyway. SAND simply reproduces that gluing statically.
+
+### Why a *model* and not just a string
+
+- The SQL text is often assembled with string operations, across method boundaries, and differently on different paths. The paper cites that two of the three most used DB APIs take raw strings, and half of those are built dynamically.
+- Some parts are unknown at analysis time (user input, values read from the database). They are represented by **placeholders** such as `X3` and `X7`. In the paper's experiment, 44% of the interaction points behind detected instances had at least one placeholder in `r`. Only 13% had the entire SQL hard-coded.
+- So `r` is a compact tree (see the IR answer) that can later be expanded into a set of concrete strings with ψ(r).
+
+### Why SAND "normalizes"
+
+Different APIs have different semantics, but after normalization everything downstream (`find`, ψ, the detectors) sees one uniform thing: a string model. A detector never needs to know whether the code used `execSQL`, `query`, `insert`, etc.
+
+### Notation
+
+- `R` is the set of all models.
+- `getSQLModel : D → R` maps each database interaction point to its model.
+
+</details>
 <!-- TODO: please explain to me "and P to be the set of all program statements" , what do they mean by program statement ? , every type of line of code that can appear in the AUT? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What "the set of all program statements P" means: the individual statements (program points) of the analyzed code
+</summary>
+<p style="color:red;">
+Q: What does the paper mean by "P, the set of all program statements"? Is it every kind of line of code that can appear in the app under test?
+</p>
+
+**Short answer.** Yes, roughly. `P` is the set of all individual statements of the app's code, taken at the granularity of SAND's code representation (Jimple, see the Soot answer), and used as **program points**, i.e. locations in the code. It is "every statement kind that can appear" in the Jimple code, not source-code lines.
+
+### What counts as a statement
+
+In Jimple (Soot's intermediate representation), a method body is a list of simple statements, for example:
+
+- assignments (`x = y + 1`)
+- method invocations (`cursor.moveToNext()`, `database.execSQL(...)`)
+- conditional jumps (`if id < 10 goto ...`), unconditional jumps (`goto`)
+- `return`, `throw`, and parameter-binding statements
+
+These statements are also the **nodes of the control flow graph (CFG)**. So `P` is simply "all the nodes that the analyses walk over".
+
+### Why the paper needs P
+
+Every function in Section 4.2 talks about locations in the code, and all of them are elements of `P`:
+
+| Function | Takes | Returns (all elements of P) |
+|----------|-------|-----------------------------|
+| `getReachableSet(p)` | a program point | the program points reachable from it |
+| `getLoopSet(p)` | a program point | the loop-header statements enclosing it |
+| `getControlDependenceSet(p)` | a program point | pairs of a branching statement and a branch number |
+| `getTransactionSet(p)` | a DB interaction point | the statements that opened the enclosing transactions |
+| `getDefSet(s)` | a silica | pairs of a definition statement and a placeholder |
+| `getUseSet(s)` | a silica | pairs of a use statement and a column name |
+
+### How P relates to the other sets in 4.1
+
+| Set | Contains |
+|-----|----------|
+| `P` | all statements (program points) of the AUT |
+| `D` | the database interaction points, i.e. the statements that are calls to DB APIs |
+| `R` | all string models |
+| `S` | all silicas ⟨p, r⟩ |
+
+The paper does not write `D ⊆ P` explicitly, but it uses it that way: `getLoopSet` is declared on `p ∈ P` yet is called with `s.p`, a DB interaction point (Equation 1). So a DB interaction point is just a statement of `P` that happens to invoke a DB API.
+
+### Caveat about line numbers
+
+When the paper says "line 13" or "line 7" of Listing 1, that is a presentation device. One source line can become several Jimple statements. For example, the string concatenation in line 13 compiles into several `StringBuilder` calls plus the `execSQL` invocation. The analysis works on the statement-level program points, and the paper labels them by line number for readability.
+
+</details>
+
 
 #### 4.1.1 Modeling SQL Statements
 
@@ -497,11 +595,141 @@ The normalization is important because of two reasons. First, different types of
 
 To address the need of normalization, SAND bases the model r on an Intermediate Representation (IR) proposed by a string analysis technique, Violist [33]. The IR is structured as an expression tree with the leaf nodes defining either constants or placeholders for unknown variables. We represent expressions in the tree as `op a1 a2`, where op represents the operator and aᵢ represents the operand. This IR captures data-flow dependencies in loops, context-sensitive call site information, and the string operations applied to the string variable along the various paths leading to the use of a string variable. In Listing 1, the IR of the parameter at line 13 is denoted as `+ "INSERT INTO reg (id) VALUES (" (+ X7 ")")`. The + sign denotes string concatenation. The unique placeholder X7 indicates that the variable that is external to the analysis scope is defined at line 7.
 <!-- TODO: I need some explanation about the terms Intermediate Representation and the tool Violist and what is that tool used for in SAND ? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Intermediate Representation (IR), the Violist string analysis, and its role inside SAND
+</summary>
+<p style="color:red;">
+Q: What is an Intermediate Representation, what is Violist, and what is Violist used for in SAND?
+</p>
+
+### Intermediate Representation (IR) in general
+
+An IR is a form that a tool uses **internally, between the original input and the final result**. Compilers are the classic example: source code is translated into an IR, optimized or analyzed on that IR, and then turned into machine code. The point of an IR is to be simpler and more uniform than the original, so that analyses are easier to write.
+
+SAND actually uses **two different IRs**. Keeping them apart avoids a lot of confusion:
+
+| IR | What it represents | Produced by | Used for |
+|----|--------------------|-------------|----------|
+| Jimple | The app's **code** (its statements) | Soot | CFG, call graph, reachability, loops, control dependence, transactions, taint tracking |
+| Violist's string IR (an expression tree) | The possible **value of a string variable** | Violist | The string model `r`, ψ(r), placeholders for `getDefSet`, column-name resolution |
+
+The sentence in Section 4.1.1, "SAND bases the model r on an Intermediate Representation (IR) proposed by ... Violist", refers to the **second** one.
+
+### What the Violist IR looks like
+
+An expression tree:
+
+- **leaf nodes** are constants (`"INSERT INTO reg (id) VALUES ("`) or placeholders for unknown values (`X7`)
+- **internal nodes** are string operations (`+` is concatenation)
+
+For line 13 of Listing 1, `+ "INSERT INTO reg (id) VALUES (" (+ X7 ")")` is this tree:
+
+```
+              +
+             / \
+ "INSERT INTO reg (id) VALUES ("     +
+                                    / \
+                                  X7   ")"
+```
+
+### What Violist is
+
+Violist is a **static string analysis** for Java and Android, published by the same research group (reference [33]: Li, Lyu, Wan, Halfond, *String Analysis for Java and Android Applications*, FSE 2015). Given a string variable at some program point (here: the argument passed to a DB API), it works backwards and computes **what operations and values produce that string**. From what the SAND paper says about it:
+
+- it captures data flow through loops, context-sensitive call sites, and the string operations applied along the different paths (Section 4.1.1)
+- it is a **summary-based** approach designed for high scalability (Section 4.2.1), meaning each method is analyzed once and its summary is reused instead of re-analyzing it at every call
+- it supports all the string operations of the Java API (Section 8)
+- anything it cannot resolve (values external to the analysis scope) becomes a unique placeholder
+
+For the internals, the paper simply points to [33]. This is worth reading if you want the details for your summary.
+
+### What Violist is used for in SAND
+
+| Where in SAND | How Violist's IR is used |
+|---------------|--------------------------|
+| `getSQLModel` (4.1.1) | `r` is Violist's IR. SAND extends Violist so that it understands the semantics of the different DB APIs (for example, that `query()` implies SELECT ... FROM ...) |
+| ψ(r) (4.1.1) | ψ interprets the Violist expression tree into concrete strings |
+| `getDefSet` (4.2.1) | The placeholders in the tree's leaves are the external inputs |
+| Column identification in `getUseSet` (4.2.2) | When a column is retrieved by name, Violist's string analysis computes the possible values of the name string |
+
+### Cost
+
+According to Section 6.2, Violist accounts for about 14% of the total run time (about 6 seconds on average), versus about 42% for Soot's bytecode conversion. The authors use this to argue that the "full power" string analysis finds more true positives without a significant runtime cost.
+
+</details>
+
 
 SAND extends Violist' analysis so that it can model the SQL statements issued by different types of database APIs. More specifically, SAND combines the semantics of various database APIs and constructs the model r accordingly. If an entire SQL statement is passed as a parameter to the API, the IR of the parameter is directly used as the value of r. If different parts of a SQL statement are passed as multiple parameters, SAND combines the semantics of the APIs with the IRs of these parameters, and converts them into a single IR. This single IR is used as the value of r. For instance, the model r at line 4 of Listing 1 is `+ "SELECT" (+ "id, name, grade" + ("FROM" (+ "students" (+ "WHERE" (+ "name = " X3)))))`.
 
 SAND defines functionalities to represent r as a set of concrete finite strings, denoted as ψ(r), that enables further analyses on the concrete SQL statements. At line 13 of Listing 1, ψ(r) = {INSERT INTO reg (id) VALUES (X7)}. To generate ψ(r), SAND interprets the expression tree represented by r. It performs a post-order traversal on the tree and applies the string operations in the internal nodes to their child nodes. The set of finite strings provided in ψ(r) enables all kinds of analyses needed by the SQL antipattern detectors. As shown in Table 1, the detectors of seven SQL antipatterns require analyzing the concrete SQL statements, including their project predicates, selection predicates, data values, keywords, and so on. These detectors can leverage an existing SQL parser [58] to parse the statement and extract the parts that they are interested in. Subsequent analyses, such as string comparison, can be conducted according to the detectors' needs. Note that SAND does not require the concrete strings to be grammatically valid SQL. When the SQL parser fails to recognize the concrete strings, the detectors have the flexibility to perform the proper actions. For example, if a detector only needs to identify whether a SQL statement is a database write, it can simply analyze the string prefix and does not need to rely on a parser.
 <!-- TODO: explain to me about the ψ(r) function. So basically, this is where we actually plug in the parameters, we walk the tree of operation and operands to travers the IR to an actual real string , supposiablly, representing an sql query ?, is this finite hardcoded string, or does the function still returns a set of posable strings, but usually it would just be a possible set of sql query strings that basically just differ in the different choices and options for things like the table names or column names ?-->
+<details style="color:blue;">
+
+<summary>
+In Depth --- ψ(r): unfolding the expression tree into a set of concrete SQL strings (with placeholders still in place)
+</summary>
+<p style="color:red;">
+Q: What does ψ(r) do? Does it walk the IR tree and produce real SQL strings, and is the result one hard-coded string or a set of possible strings?
+</p>
+
+**Short answer.** Your picture is mostly right, with two refinements:
+
+1. The result is a **set** of strings, not necessarily one. ψ(r) is "a set of concrete finite strings".
+2. SAND does not plug in real runtime values (it cannot know them). **Unknown parts stay as placeholders** (like `X7`) inside the resulting strings. So the strings are concrete in structure and operations, but not necessarily fully known in every value.
+
+It is also not "hard-coded": the strings are *computed* by evaluating the string operations of the tree.
+
+### How ψ works: post-order traversal
+
+The paper says SAND performs a post-order traversal of the tree and applies the string operation at each internal node to the results of its children. Post-order means "children first, then the parent".
+
+Worked example for line 13 of Listing 1, with `r = + "INSERT INTO reg (id) VALUES (" (+ X7 ")")`:
+
+| Step | Node | Result |
+|------|------|--------|
+| 1 | leaves | `"INSERT INTO reg (id) VALUES ("`, `X7`, `")"` |
+| 2 | inner `+` node (children `X7` and `")"`) | `X7)` |
+| 3 | root `+` node (children: the constant prefix and the result of step 2) | `INSERT INTO reg (id) VALUES (X7)` |
+
+So ψ(r) = { `INSERT INTO reg (id) VALUES (X7)` }, exactly as the paper states. By the same process, the model at line 4 unfolds to `SELECT id, name, grade FROM students WHERE name = X3`. The paper shows `r` for line 4 but not ψ(r) explicitly, so this one is my application of the same procedure.
+
+### Why it is a set
+
+Static analysis cannot know which path will run, so it merges the possibilities. For example (an illustration of mine, not from the paper):
+
+- code does `String t = cond ? "students" : "teachers";` and then `"SELECT * FROM " + t`
+- ψ(r) = { `SELECT * FROM students`, `SELECT * FROM teachers` }
+
+This matches Section 6.1.3. There the authors say their string analysis treats all branches of a conditional as feasible, which causes a few false positives for Not-Caching and Not-Merging-Selection-Predicates.
+
+The paper says the strings are "finite". How string building in loops is kept finite is part of Violist's design ([33]) and is not explained in the SAND paper.
+
+### Two kinds of "variation": do not mix them up
+
+| Kind | Example | Representation |
+|------|---------|----------------|
+| **Alternatives** (a finite choice between known values) | table name is either `students` or `teachers` | Several strings in the set ψ(r) |
+| **Unknowns** (value cannot be determined statically) | user input, a value read from the cursor | One placeholder token (`X3`, `X7`) inside the string |
+
+So your last guess ("differ in the choices for table or column names") is correct for the first kind only.
+
+### r versus ψ(r)
+
+| | `r` | ψ(r) |
+|---|-----|------|
+| Form | A compact expression tree (operations, constants, placeholders) | A set of flat strings |
+| Good for | Following data flow, finding placeholders (`getDefSet`) | Regex matching (`find`), SQL parsing, string comparison |
+
+### What the detectors do with ψ(r)
+
+- Seven antipatterns need the concrete SQL (Table 1). They parse the strings with the existing SQL parser JSqlParser [58] to pull out projection predicates, selection predicates, data values and keywords.
+- MPP, MSP and NC compare the strings of two silicas (Equations 2, 6). UQ checks whether the query is bounded, for example by a `LIMIT`. RP looks for `password =`.
+- This is why the equations say "there exists q ∈ ψ(s.r)": the set may contain several candidate strings.
+- The strings do **not** have to be valid SQL. If the parser fails, a detector can fall back to simple checks (for example, the string prefix to tell whether it is a write).
+
+</details>
 
 Although there could exist scenarios where parts of a SQL statement are derived from external inputs, whose values cannot be determined by SAND, they did not prevent the detectors built on top of SAND from precisely identifying the various SQL antipatterns. The first reason is that the unknown parts, marked by unique placeholders, are typically at the syntactical positions of table names, data values, etc and they do not affect the structure of the SQL statement. The parts of the SQL statement that were embedded in the code and were captured by SAND's static string analysis were sufficient for the detectors to carry out the necessary analyses on the SQL statements. In our experiment, we found that among 13,418 different database interaction points associated with the detected instances, 44% of them had at least one placeholder embedded in their corresponding r model. In our inspection of results, these placeholders did not affect the detection accuracy. The second reason is that even if the detector of certain antipatterns, such as Unnecessary-Column-Retrieval, needs to analyze the table names or column names, whose values can be derived from external sources, the placeholder mechanism allows the detectors to handle the situation accordingly. For example, a detector can treat an unknown column, marked by a placeholder, to be potentially any column. This allowed the detector to work precisely.
 
@@ -511,6 +739,57 @@ We define a function, `find : regex ↦ {s | s ∈ S}`, to identify silicas of i
 
 To realize this function, SAND identified and analyzed each database interaction point p where p ∈ D. If ∃q ∈ ψ(getSQLModel(p)) (q matches regex), a silica tuple ⟨p, getSQLModel(p)⟩ will be added to the return set.
 <!-- TODO: so I have 2 questions regarding this find function. First, will it also find the API use case of , let's say line 4 in listing 1, where we are basically doing select but without the use of the actual word select, I mean in terms of regex, how does it take these cases to find DB interaction points that are not the simple use case of exciting an actual sql string ?. My second question, is, I need some more explanation about, how they actually build this function in practice, is there like a reverse mechanism, of first, actually, going trough all the places in the source code where DB API is used and check it against what regex will need to return this ? , I'm not sure I understand. -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- How `find` works: the regex is applied to SAND's normalized SQL model, after all DB API call sites have been located
+</summary>
+<p style="color:red;">
+Q: (1) Does `find` also catch API calls like `database.query(...)` at line 4 of Listing 1, where the word SELECT never appears in the code? (2) How is `find` built in practice: does SAND first go through all DB API call sites and then check each against the regex?
+</p>
+
+**Short answer.** Yes to both, and the second answer explains the first. Your guess about the mechanism is correct: the regex is a **filter applied afterwards**, not the way DB API calls are discovered.
+
+### The mechanism (end of Section 4.1.2)
+
+For each database interaction point `p` in `D`:
+
+1. **Locate the DB API call sites.** SAND scans the app's code (Jimple) for invocations of DB APIs such as `SQLiteDatabase` methods. This is based on the API signatures and has nothing to do with the regex.
+2. **Build the model.** Compute `r = getSQLModel(p)`. This is where the "normalization" from 4.1.1 happens.
+3. **Unfold it.** Compute the set of strings ψ(r).
+4. **Filter.** If at least one string `q` in ψ(r) matches the regex, add the silica ⟨p, r⟩ to the result set.
+
+So `find(regex)` returns "all silicas whose SQL can match this pattern".
+
+### Question 1: line 4 has no word SELECT in the code
+
+The regex is not run on your source code. It is run on the SQL string that SAND **constructed**. At line 4, the type-2 API `query(...)` implies a SELECT, so `getSQLModel` builds `SELECT id, name, grade FROM students WHERE name = X3`. That string starts with SELECT and therefore matches the `select.*` pattern.
+
+The same applies to other structured APIs. For example, `SQLiteDatabase.insert/update/delete` imply INSERT/UPDATE/DELETE and so match the write pattern used by Unbatched-Writes. Section 6.1.3 also notes that for Android SQLite, the API signature alone is usually enough to tell whether something is a write.
+
+One detail the paper does not state: its regexes are written in lowercase while the model strings are uppercase (`SELECT`), so the matching is presumably case-insensitive.
+
+### The regexes used by the detectors (Section 5 equations)
+
+- Unbatched-Writes (Equation 1): `^(insert|update|delete).*`
+- MPP, MSP, LJ, NC, UCR, URR, UQ (Equations 2, 3, 6, 7, 8, 9): `^select.*`
+- Vulnerable-Query and Not-Using-Parameterized-Query (Equations 4, 5): `.*` (every statement, because any statement can contain tainted input)
+- Readable-Password (Equation 10): `.*password = .*`
+
+### Why regexes are enough
+
+SQL is more expressive than a regular language, but the detectors only need a **coarse first filter** (statement kind or a keyword). The authors checked this against Table 1. The fine-grained work (predicates, data values, columns) is done afterwards on ψ(r) with an SQL parser.
+
+### One more place where `find` is used
+
+In Section 4.2.2, to map a column index to a column name for `SELECT *` queries, SAND uses `find` to locate the `CREATE TABLE` statement of the selected table in the app code.
+
+### A caveat (my inference, not stated in the paper)
+
+If a statement were entirely unknown, so that ψ(r) is just a bare placeholder, it could only match a pattern like `.*`. That would mean it is only visible to detectors such as VQ and PQ.
+
+</details>
+
 
 **Listing 1: Example program**
 
@@ -543,6 +822,59 @@ SAND provides an additional set of functions to identify the application/databas
 
 The sources of data used to construct a SQL statement are computed through the function `getDefSet : s ∈ S ↦ {⟨f, placeholder⟩ | f ∈ P, placeholder ∈ Σ*}`. It takes as an argument a silica s, and returns a set of tuples, each of the form ⟨f, placeholder⟩. The label placeholder represents an external input to the AUT that is concatenated to a SQL statement, and the program point f indicates one of the possible definition points of this input. For example, given the silica s at line 13 of Listing 1, getDefSet(s) = {⟨line7, X7⟩}, indicating that an external input, labeled as X7, is defined at the program point at line 7. The label placeholder is used to associate the external input with its position in a SQL statement. For instance, ψ(s.r) = {"INSERT INTO reg (id) VALUES (X7)"} and X7 is at the syntactical position of data values. This function enables a range of detection rules that reason about the input of a SQL statement. It is essential for the detection of three SQL antipatterns (Vulnerable-Query-1, Not-Using-Parameterized-Query-2, and Readable-Password-2).
 <!-- TODO: not sure I understand this function, I understand what it suppose to return, I understand for instance line 7 which is the line of code in which the parameter, being plugged in is supplied from but I'm not sure I understand X7, is the number 7 in the X7 just a coincidence to co align with the line number of the code?, is the number 7 actually is derived from the tree of the IR, meaning the position, from left to right of nodes / leafs / elements in the tree representing the potioenital sql statements ? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What the placeholder name X7 encodes (the definition point, not a tree position) and how getDefSet uses it
+</summary>
+<p style="color:red;">
+Q: Is the 7 in X7 a coincidence with line 7, or is it derived from the position of the leaf in the IR tree? How does getDefSet work?
+</p>
+
+**Short answer.** It is not a coincidence and it is not the leaf's position in the tree. The number encodes the **definition point** of the unknown value. The paper says: "The unique placeholder X7 indicates that the variable that is external to the analysis scope is defined at line 7", and "the position information about where the variables are defined is also incorporated in the placeholder."
+
+### Evidence from the paper's own examples
+
+| Placeholder | Where it appears | Where the variable is defined |
+|-------------|------------------|-------------------------------|
+| `X3` | in the model of the line 4 query (`name = X3`) | `userInput` is defined at line 3 |
+| `X7` | in the model of the line 13 statement | `id` is defined at line 7 (`int id = cursor.getInt(0)`) |
+
+If the number were the leaf's left-to-right position, `X7` (the second leaf of three in the line 13 tree) would be named something like `X2`.
+
+In the real tool, the placeholder is a unique label tied to a definition *statement* in the Jimple code. The paper uses line numbers of Listing 1 as a readable stand-in.
+
+### What "external to the analysis scope" means
+
+Violist can resolve constants and string operations. It cannot resolve values that come from outside the analysis: user input (`text.getText()`), values read from the DB cursor (`cursor.getInt(0)`), network data, files, and so on. Each such value becomes a leaf placeholder.
+
+### How getDefSet works, step by step
+
+For a silica `s`, `getDefSet(s)` returns a set of pairs ⟨f, placeholder⟩:
+
+1. Traverse the tree `r` and collect the placeholders in the leaves.
+2. For each placeholder `h`, find the program point `f` where that value is defined. This is trivial because the definition point is encoded in the placeholder.
+3. Add ⟨f, h⟩ to the result.
+
+For line 13 of Listing 1: `getDefSet(s) = {⟨line 7, X7⟩}`.
+
+The function itself is cheap because the heavy lifting (data flow through methods, loops and string operations) was already done by the string analysis when `r` was built. That is why the paper stresses that its approach is scalable, compared to symbolic execution approaches [4, 5].
+
+### What the detectors do with the pairs
+
+| Antipattern | What it checks about ⟨f, x⟩ |
+|-------------|------------------------------|
+| Vulnerable-Query (Eq. 4) | Does the statement `f` call a tainted (untrusted-source) API, such as one in the SuSi list [53]? |
+| Not-Using-Parameterized-Query (Eq. 5) | Is the placeholder `x` at the syntactic position of a **data value** in the parsed SQL? |
+| Readable-Password (Eq. 10) | Is `x` right after `password =`, and does `f` call an encryption API? |
+
+A natural illustration (by the same naming scheme, so my reading and not an example in the paper): for the line 4 query, `getDefSet` would give ⟨line 3, X3⟩, where line 3 is `text.getText()`. That is a user-input source (a Vulnerable-Query candidate), and `X3` sits where a data value belongs (a Not-Using-Parameterized-Query candidate).
+
+### Side note on the example
+
+The `id` read at line 7 is itself output data of the first query. So in the category language of Table 2, it is an "output use" of the first silica and an "input def" of the second one.
+
+</details>
 
 Realizing this function requires SAND reasoning about the data flow of the variables that contribute to the construction of SQL statement. These inputs can follow different program paths across method boundaries and become parts of a SQL statements via complex string operations. Although there exist analyses that tried to identify syntactical positions of inputs in a SQL statement via symbolic execution [4, 5], the analyses could be inefficient and not scalable. To tackle the challenge, SAND utilizes its underlying full-power string analysis, which is a summary-based approach that is designed for high scalability. As described in Section 4.1, the string model r in the silica tuple ⟨p, r⟩ is an expression tree and it captures the data flow of variables. Every variable that is external to the analysis scope is represented by a unique placeholder in r. The position information about where the variables are defined is also incorporated in the placeholder. For instance, given the model r at line 13 of Listing 1, which is `+ "INSERT INTO reg (id) VALUES (" (+ X7 ")")`, the placeholder is X7 and the definition point is the program point at line 7. To implement the getDefSet function, SAND traverses the nodes in r and looks for the placeholders in the leaf nodes. For each identified placeholder h, SAND locates the program point f that corresponds to the definition point of this placeholder, and adds a tuple ⟨f, h⟩ to the return set of this function.
 
@@ -558,27 +890,286 @@ SAND's column identification analysis addresses the second challenge. Given a si
 
 The mapping from the column index to the column name is determined by the query issued at the program point of the given silica s. As there are two ways to select columns in SQL, SAND handles the mapping accordingly. If the query explicitly selects columns, the mapping can be done by analyzing the query itself. More specifically, SAND parses the SQL statement, extracts the selected columns in order, and matches the index value to the corresponding column. For instance, given a query "SELECT id, name, grade FROM students" and an index zero, the index zero maps to the column id. If the query implicitly selects columns, the mapping requires analyzing not only the query, but also the table structure. To do that, SAND first parses the SQL statement and identifies the selected table. It then searches for the corresponding table creation statement by leveraging the find function. Next, SAND obtains the column order by parsing the table creation statement. Lastly, SAND matches the index value to the column. Using an illustrative example, the column index zero maps to the column id if the query is "SELECT * FROM students" and the table creation statement is "CREATE TABLE students (id INT, name TEXT, grade TEXT)". SAND currently assumes that table creation is done in the shipped app code. However, if an app comes with pre-created database tables, SAND does not analyze those tables yet and would make use a placeholder for the column name, as explained in the next paragraph. As a part of the future work, SAND can look into the pre-created tables stored in the assets of an app.
 <!-- TODO: for the function getUseSet, described in from the neighing of section 4.2.2, I generally understands this function but would like some more simplified explanation about how it is actually realised and creates the mapping it needs for both DB API use cases. Especially I need some explanations about the terms taint and annotates and how do they releate and used in the function realisition  -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- How getUseSet is realized: tracking the cursor with taint, annotating columns, and mapping index/name to column names
+</summary>
+<p style="color:red;">
+Q: How is getUseSet actually implemented, in simple terms? What do "taint" and "annotate" mean, how do they relate, and how is the column mapping created for the different ways of reading and selecting columns?
+</p>
+
+### The goal in one sentence
+
+For a query silica `s`, `getUseSet(s)` answers: **"Which columns of this query's result does the program use, and where?"** The answer is a set of pairs ⟨u, column⟩ (a use location and a column name).
+
+### Why it is hard (the two challenges in the paper)
+
+1. The result lives inside a **Cursor object**, so SAND has to follow the cursor and everything derived from it.
+2. Columns are read **by index** (`getInt(0)`) or **by name**, so SAND has to figure out which column each read refers to.
+
+### The two key terms
+
+| Term | Plain meaning | In SAND |
+|------|---------------|---------|
+| **Taint** | A label saying "this value comes from the result of query `s`". The idea comes from security analysis, where data from a *source* is tracked until it reaches a *sink*. | The cursor returned by the query is the **taint source**. SAND follows the taint through assignments, method calls and returns (the paper uses the approach of FlowDroid [3]). |
+| **Annotation** | Extra information attached to a tainted variable | The **column name** the variable holds. A variable that only holds the cursor has annotation `null`. |
+
+How they relate: **taint says *which query* the data came from, and the annotation says *which column of it*.** A tuple ⟨u, column⟩ in the result is exactly "a use of a tainted variable at `u`, together with its annotation".
+
+### Walkthrough on Listing 1 (line numbers as in the paper)
+
+| Line | Code | What SAND does |
+|------|------|----------------|
+| 4 | `cursor = database.query(...)` | `cursor` becomes a **tainted** variable (the source) |
+| 5 | `cursor.moveToNext()` | Uses the cursor but no column, so the annotation is `null` |
+| 7 | `int id = cursor.getInt(0)` | A column is retrieved. SAND runs the **column identification** analysis (below), gets `id`, and marks the variable `id` as tainted and **annotated** with `id` |
+| 8 | `if (id < 10)` | A use of the tainted `id`, so the tuple ⟨line 8, id⟩ is recorded (the paper's own example) |
+| 13 | `... VALUES (" + id + ")` | Another use of `id`, which would presumably be recorded as well. The paper only says "one of the return tuples" is ⟨line 8, id⟩ |
+
+Result: the used columns are only `id`. The query selected `name` and `grade` too, which is what Unnecessary-Column-Retrieval looks for.
+
+### Column identification: how the mapping is created
+
+The question is "which column does this retrieval call refer to?". The cases:
+
+| How the code names the column | How the SQL selects columns | What SAND does | Example |
+|-------------------------------|-----------------------------|----------------|---------|
+| By **index** | **Explicit** list | Parse the SQL, extract the selected columns in order, pick the one at that index | `getInt(0)` with `SELECT id, name, grade FROM students` gives `id` |
+| By **index** | **`SELECT *`** | Parse the SQL to get the table, use `find` to locate that table's `CREATE TABLE` statement, parse the column order, pick by index | `SELECT * FROM students` plus `CREATE TABLE students (id INT, name TEXT, grade TEXT)`: index 0 is `id` |
+| By **name** (a string) | either | Use the string analysis (Violist) to compute the possible values of the name string and use them directly | A typical Android pattern is `cursor.getColumnIndex("name")` (my example, not from the paper) |
+| Cannot be resolved | | Annotate with the unknown-column placeholder **ω** (see the ω answer) | A table that was pre-created outside the app code, or a name from an external source |
+
+I read "both use cases" in your question as these two dimensions: reading by index vs by name, and selecting explicitly vs with `*`. The table covers all combinations.
+
+### Why the mapping is needed
+
+An index like `0` is meaningless for comparison. Detectors such as Unnecessary-Column-Retrieval compare the **names** of the selected columns against the names of the used columns, so every retrieval must be translated into a column name.
+
+### Realization summary
+
+Static taint analysis on the cursor, plus column identification (a string analysis, an SQL parser, and `find` for `CREATE TABLE`). The results per method are also cached (Section 4.3: the used columns and their use points are cached, keyed by the values of the tainted method parameters).
+
+</details>
 
 SAND annotates the tainted variable with a placeholder ω as the column name, when a column is selected but its name is unknown. Introducing the placeholder ω is necessary because of two reasons. First, the parameter of the column retrieval API can be derived from an external source. Second, the table creation statement is not in the app code, but identifying the column name requires analyzing the table. In those two cases, the column identification analysis is not able to determine the column name from code statically. The placeholder ω allows the detectors built on top of the abstraction to handle the unknown column based on their needs. For example, they can safely assume that all the columns are selected because this unknown column can potentially be any column.
 <!-- TODO: I need some more simple explanation about this ω  -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- The placeholder ω: "a column was used but I cannot tell which one", and why it makes detectors conservative
+</summary>
+<p style="color:red;">
+Q: What exactly is ω, in simple terms, and how is it used?
+</p>
+
+**Simple version.** ω is a **wildcard** meaning: *"The program definitely reads some column here, but SAND cannot determine its name."* Think of it as a sticky note with a question mark on a tainted variable.
+
+### When SAND has to use ω (the two reasons in the paper)
+
+1. The argument that names the column comes from an **external source**, so the string analysis cannot resolve it.
+2. The query is `SELECT *` but the **table's creation statement is not in the app code** (for example the app ships with a pre-created database in its assets), so SAND cannot map an index to a name.
+
+### A concrete scenario
+
+An app ships a prebuilt database file and runs `SELECT * FROM users`. The code then calls `cursor.getString(2)`. SAND knows column index 2 is read, but without the `CREATE TABLE` statement it cannot say whether that is `email`, `phone`, or something else. So the variable is annotated with ω.
+
+### How detectors treat ω: "assume it could be anything"
+
+The paper says a detector can safely assume ω could be **any** column, including all of them. The clearest use is Unnecessary-Column-Retrieval (Equation 7):
+
+- it reports a query if some selected column is not in the used-column set
+- **and** no used column is ω (the condition `∄o ∈ O (o = ω)`)
+
+If ω is present, SAND cannot claim that any column is unused, because the unknown column might be exactly the one it was about to flag. So the detector stays silent. This avoids false positives, which is part of why the paper reports 99.4% to 100% precision. The trade-off is that it may miss some true cases. The paper cannot measure recall, as it says in Section 6.1.1.
+
+### ω versus the X placeholders: two different unknowns
+
+| | X-style placeholders (X3, X7) | ω |
+|---|-------------------------------|---|
+| Lives in | The SQL string model `r` | The tuples returned by `getUseSet` |
+| Stands for | An unknown **value** spliced into the SQL text (the *input* side) | An unknown **column name** read from the result (the *output* side) |
+| Carries | The definition point of the value | Nothing, it is a single reserved symbol |
+| Used by | `getDefSet`, VQ, PQ, RP | `getUseSet`, mainly UCR |
+
+### Future work mentioned
+
+The paper says SAND could later analyze pre-created tables stored in an app's assets, which would remove the second reason for ω.
+
+</details>
 
 
 #### 4.2.3 Modeling Reachability Relationships between SQL Statements
 
 The reachability relationship is computed through the function `getReachableSet : p ∈ P ↦ {g | g ∈ P}`. Given a program point p, the function returns a set of program points, {g | g ∈ P}, that are reachable from p in the Control Flow Graph (CFG). It satisfies the need of determining whether one database interaction point can execute after another, which is required by the detection of four SQL antipatterns (i.e., Not-Merging-Projection-Predicates-2, Not-Merging-Selection-Predicates-2, Loop-to-Join-3, and Not-Caching-2). To realize this function, SAND conducts a reachability analysis [1]. The analysis iteratively propagates the nodes in the CFG to their successors and converges when no more nodes can propagate to a new node. The nodes that the given program point can propagate to are returned by getReachableSet.
 <!-- TODO: Can I safely assume the CFG and the flow analysis are basically just already existing tools in the industry to see if one program point can reach another ? , I guess, as explained it tries the different branches and control flow to see if it can reach it?, and I guess it stops in boundary like a function body?, meaning if we reached the end of the function, the analysis stops ? , and if the are inner calls to inner functions I guess it the analysis tries to see if by excepting them it will reach the other point ? , am I getting this right ?  -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- CFG and reachability are standard compiler techniques: how getReachableSet treats branches, method boundaries and calls
+</summary>
+<p style="color:red;">
+Q: Are the CFG and the reachability analysis standard existing techniques? Does the analysis try the different branches, stop at the end of a function body, and step into called functions?
+</p>
+
+**Short answer.** Yes, you can safely assume they are standard. A **control flow graph (CFG)** and **graph reachability** are textbook compiler concepts (the paper cites Aho et al., *Compilers: Principles, Techniques, and Tools* [1]). Soot builds the CFGs, and SAND applies the standard reachability computation to them. The paper's contribution is using it to answer database-specific questions. Your three guesses are right in spirit, with some refinements below.
+
+### The two ingredients
+
+- **CFG**: a graph where each node is a statement (or a block of statements) and each edge means "execution can go from here to there next". An `if` node has two outgoing edges. A loop has an edge going back to its header.
+- **Reachability analysis**: start at `p` and repeatedly add the successors of every node found, until nothing new can be added. The paper describes this as "propagates the nodes in the CFG to their successors and converges when no more nodes can propagate to a new node" (a fixed-point computation). All nodes found are returned by `getReachableSet(p)`.
+
+### Your questions one by one
+
+| Your guess | Verdict | Refinement |
+|------------|---------|------------|
+| "It tries the different branches" | Right | It does not run the code or evaluate conditions. It follows **all** outgoing edges of every branch. The result means "can possibly run after", an over-approximation. Some listed paths may be impossible at runtime, and the analysis cannot tell. |
+| "It stops at a function boundary" | Right for a single CFG | A method's CFG ends at its return. Section 4.2 is explained intra-procedurally (within one method) just for simplicity, as it says at the start of 4.2. |
+| "If there are inner calls, it steps into them" | Right | Section 4.3: SAND uses a **Cloned Call Graph** so that calls are followed into the callee (a separate copy per calling context) and back. The paper says this makes the analyses work "the same as if applied to an intra-procedural CFG". |
+
+### Example on Listing 1
+
+- From the query at line 4, everything after it, including the `execSQL` at line 13, is reachable.
+- From line 13, the loop back-edges make lines 5 to 13 reachable again, but the line 4 query is not (it is before the loop).
+
+### Role in the big picture
+
+Four antipatterns need to know whether "two reads can execute one after another": Not-Merging-Projection-Predicates, Not-Merging-Selection-Predicates, Loop-to-Join and Not-Caching. Their detectors test `s2.p ∈ getReachableSet(s1.p)` (Equations 2, 3, 6). Without it, you would compare every pair of queries in the app, including pairs that can never run in the same execution flow, which would create many false positives.
+
+### Limits to keep in mind
+
+- "Reachable" means *can*, not *will*.
+- SAND treats each lifecycle or event callback as an independent entry point (Section 4.3 and 6.1.3), so reachability does not cross from one callback into another.
+
+</details>
 
 
 #### 4.2.4 Modeling Control Flow Relationships between SQL Statements and Loops
 
 The control flow relationship with respect to loops is computed through the function `getLoopSet : p ∈ P ↦ {l | l ∈ P}`. It takes as an argument a program point p, and returns a set of program points, {l | l ∈ P}, which consists of the headers of the loops that enclose p. In Listing 1, the loops that contain the program point at line 13 have their headers at line 5 and line 11, respectively. This function addresses the need for expressing the detection rules of three SQL antipatterns (i.e., Unbatched-Writes-2, Loop-to-Join-4, and Unbounded-Query-3). To accurately identify nesting relationships between loops and the nodes that each loop contains, SAND employs a region-based analysis when realizing this function [1]. This analysis builds a Region Tree (RT) for each method by analyzing the dominators in a CFG. Each node in the RT represents a loop body and the nesting relationships between loops are modeled by the parent-child relationships in the RT.
 <!-- TODO: am I right saying that the RT is basically an existing approach, not really heavily related to the sql anti patterns of this paper but rather just to describe loops ? , please provide a short explanation on this RT approach and how it relates to the function describes in section 4.2.4  -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Region Trees (RT): a classical compiler technique for recovering loop nesting, and how getLoopSet uses it
+</summary>
+<p style="color:red;">
+Q: Is the Region Tree (RT) an existing, non-SQL-specific technique used just to describe loops? What is it, and how does it relate to getLoopSet?
+</p>
+
+**Short answer.** Yes. Region-based analysis is a classical compiler technique (the paper cites Aho et al. [1]) and has nothing SQL-specific in it. SAND borrows it to compute which loops enclose a given program point. The database-specific part is only how the detectors use the answer.
+
+### Why it is needed at all
+
+SAND analyzes compiled code (Jimple), where there are no `for` or `while` keywords. A loop is just conditional jumps and `goto`s. So loops have to be **recovered from the shape of the CFG**.
+
+### The idea in four concepts
+
+| Concept | Meaning |
+|---------|---------|
+| Dominator | Node A dominates node B if every path from the method entry to B passes through A |
+| Back edge | An edge from B to A where A dominates B, which signals a loop |
+| Loop header and body | A is the header. The body is all nodes that can reach B without leaving through A |
+| Region Tree | Loops become regions, and regions are nested: an inner loop is the child of the loop that contains it. The root is the whole method |
+
+The paper says the RT is built "for each method by analyzing the dominators in a CFG", with each RT node representing a loop body and parent-child links representing nesting.
+
+### How getLoopSet uses it (Section 4.2.4)
+
+`getLoopSet(p)` finds the innermost region containing `p` and walks up to the root, collecting each loop's header.
+
+For Listing 1:
+
+- the `while` loop (header at line 5) contains the `if`, the `beginTransaction` call and the `for` loop
+- the `for` loop (header at line 11) is nested inside it and contains line 13
+
+```
+method (root)
+ └─ region: while, header line 5
+     └─ region: for, header line 11   (contains line 13)
+```
+
+Walking up from line 13 gives `{line 11, line 5}`, which is what the paper says.
+
+### Why a tree
+
+- Nesting is naturally parent-child, so "all enclosing loops" is a simple walk up.
+- It is built **once per method** and cached. Section 4.3 gives this very example: if `getLoopSet` is called on two points in the same method, the RT is built once and reused.
+
+### Where the result is used
+
+| Antipattern | Use of getLoopSet |
+|-------------|-------------------|
+| Unbatched-Writes (Eq. 1) | The write must be in some loop: `getLoopSet(s.p) ≠ ∅` |
+| Loop-to-Join (Eq. 3) | The second query must be in a loop that iterates over the result of the first |
+| Unbounded-Query (Eq. 9) | A loop must iterate over the unbounded query's result: `u1 ∈ getLoopSet(u2)` |
+
+</details>
 
 
 #### 4.2.5 Modeling Control Flow Relationships between SQL Statements and Conditional Statements
 
 The control flow relationship with respect to conditional statements is computed through the function `getControlDependenceSet : p ∈ P ↦ {⟨c, i⟩ | c ∈ P, i ∈ Z}`. Given a program point p, this function returns a set of tuples, each of the form ⟨c, i⟩. The program point c, along with the integer i, represent which branch of an if/switch statement p is transitively control dependent on. For example, in Listing 1, line 13 is transitively control dependent on three conditional statements line 5, 8, and 11 when they evaluate to true. The return set is therefore {⟨line5, 1⟩, ⟨line8, 1⟩, ⟨line11, 1⟩}, where the true branch is represented by the value 1. This function is needed by the detection of Unnecessary-Row-Retrieval. The detector can apply this function to the program points where the read data is retrieved and used. If there is a tuple that exists in all the return sets, it means that the given program points are guarded by the same branch of a conditional statement. To realize this function, SAND employs a control dependence analysis [16], which identifies the nodes in the CFG that the given program point is control dependent on.
 <!-- TODO: explain to me what is the meaning of the return set with respect to the program point, meaning explain to me what does the function returns in a little more simplified language and also remind me the need for this in our big picture of detecting the anti patterns -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What getControlDependenceSet returns in plain language, and why Unnecessary-Row-Retrieval needs it
+</summary>
+<p style="color:red;">
+Q: What does the set returned by getControlDependenceSet(p) mean in simple terms, and what is it needed for in detecting antipatterns?
+</p>
+
+### Plain-language meaning
+
+For a program point `p`, the function returns **the list of decisions that must come out a certain way for `p` to run at all**. Each decision is a pair ⟨c, i⟩:
+
+- `c` is the branching statement (an `if`, a `switch`, or a loop condition)
+- `i` says which outcome is required (1 is the true branch, as in the paper's example)
+
+It is **transitive**: it includes decisions that guard the guards.
+
+### Listing 1 example (p = line 13)
+
+Line 13 runs only if the `for` condition (line 11) is true. That loop is only reached if `if (id < 10)` (line 8) is true. That in turn is only reached if the `while` condition (line 5) is true. So:
+
+`getControlDependenceSet(line 13) = {⟨line 5, 1⟩, ⟨line 8, 1⟩, ⟨line 11, 1⟩}`
+
+The loop conditions are included because a loop condition is also a conditional.
+
+### Control flow versus control dependence
+
+| Idea | Question | Example |
+|------|----------|---------|
+| Control flow | What can execute next? | Line 20 can follow line 19 |
+| Control dependence | Which decision determines whether this statement executes? | Line 20 only runs if the condition at line 18 was true |
+
+SAND uses a standard control dependence analysis from the literature (Ferrante et al. [16]).
+
+### Why it is needed: Unnecessary-Row-Retrieval (URR)
+
+URR is the only antipattern using this category (Table 2). It looks for code that fetches rows and then filters them in the app, when the database could have filtered them. For example (illustrative, not from the paper):
+
+```java
+Cursor c = db.rawQuery("SELECT * FROM orders", null);
+while (c.moveToNext()) {
+    if (c.getInt(statusCol) == 1) {        // the filter
+        process(c.getString(nameCol));     // every use of the data is under it
+    }
+}
+```
+
+Better: add `WHERE status = 1` to the query so the database never returns the other rows.
+
+### How the detector uses the function (Section 5, Equation 8)
+
+1. From `getUseSet(s)`, find a use `u0` that is an `if` statement reading a column.
+2. For **every other use** `u` of the retrieved data, check that this `if` appears among the decisions in `getControlDependenceSet(u)`.
+3. If it does for all of them, then every use of the data is guarded by the same branch of the same `if`. Rows failing the condition are fetched but never used, so the detector reports URR.
+
+The paper phrases step 2 as: "If there is a tuple that exists in all the return sets, it means that the given program points are guarded by the same branch of a conditional statement." Equation 8 writes the check loosely as `u0 ∈ getControlDependenceSet(u)`. It means "u0 is the `c` component of one of the tuples".
+
+</details>
 
 
 #### 4.2.6 Modeling Transactions
@@ -589,6 +1180,51 @@ To identify the transactions that enclose the given database interaction point, 
 
 SAND's inter-procedural analysis is precise and fast, which ensures the effectiveness and efficiency of detectors built on top of SAND. When performing inter-procedural analysis, SAND treats each activity lifecycle method as an entry point of the AUT. Within each activity lifecycle method, SAND uses the Cloned Call Graph (CCG) [45] of the AUT to perform the analyses inter-procedurally. In the CCG, every distinct calling context invokes a different instance of a method. This context-sensitive CCG improves precision and allows the analyses to work the same as if applied to an intra-procedural CFG. Although the CCG is generally quite large for even small programs, the design of the SAND allows it to prune the call graph of the AUT so that only the transitive callers of the silica containing methods and their transitive callees remain. The pruning process is done during the construction of silicas. After identifying the program point p in the silica tuple, SAND assumes that all abstractions can be used; it precomputes all related transitive callers and callees of the method that contains p. In our evaluation of 1,000 benchmarks, which are top-ranked apps in the Google Play App Store, we observed that unlike many other problem domains, local database accesses in Android applications often yield relatively sparse (albeit interprocedural) slices; this led to our analysis being able to prune 96% of the app's code (in our 1,000 subject apps), which made the control-flow and data-flow analysis more efficient.
 <!-- TODO: I'm a bit confused by this section, 4.3 and I'd like you to explain it to me. The 4.2 sections I got, they were about helper functions to be used in the detection of the sql anti-pattern based on the relitship we categorised to 7 buckets. But this section, I'm a bit at a lost. Is this section basically talking about the fact that a real android app is not one big file of code, but the life cycle of the app determine if and when we will actually reach the DB interaction point?, please explain to me -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Section 4.3: making the 4.2 functions work across method calls and Android entry points (call graph cloning, pruning, caching, IFDS)
+</summary>
+<p style="color:red;">
+Q: What is Section 4.3 about, and is it about real apps being spread over many methods and lifecycle methods deciding if and when a DB interaction point is reached?
+</p>
+
+**Short answer.** Your intuition is **half right**. Section 4.3 is about scaling the 4.2 functions to a *whole real app*. Two real-app facts matter: code is spread over many methods, and Android apps have no `main()`. But SAND does **not** model *when or in what order* the lifecycle methods run. It treats each one as an independent starting point. The paper itself lists that as a source of false positives.
+
+### How it relates to 4.2
+
+Section 4.2 explains each function as if everything happened inside **one method** (the start of 4.2 says it is explained "in the context of an intra-procedural analysis"). Section 4.3 explains how those same functions work **inter-procedurally**, across method calls, over an entire app.
+
+### The problems and SAND's answers
+
+| Real-world issue | What SAND does | Why |
+|------------------|----------------|-----|
+| Android has no `main()`. The OS calls lifecycle methods (`onCreate`, `onStart`, `onResume`, ...) of each Activity. | Each **activity lifecycle method is treated as an entry point** of the app under test, and the analysis starts from each. | Nobody in the app code calls these methods, so they are the roots of the analysis |
+| A DB call is reached through a chain of calls (94% of detected points were inter-procedural, with an average of 4 methods in the call chain, per Section 6.1.3) | Use the **Cloned Call Graph (CCG)**: every distinct calling context gets its own copy of the callee | Context sensitivity. Information from different callers is not mixed, and the analyses can run "as if" on one big intra-procedural CFG |
+| The CCG gets huge | **Prune** it: keep only the transitive callers and callees of the methods that contain silicas | DB access is sparse in real apps, so 96% of the app's code could be pruned |
+| 11 detectors would repeat the same work | **Cache** function outputs and intermediate CFG results (for example the region tree, or used columns per method) | Average run time is 41 s with caching versus 289 s without |
+| An alternative framework exists (IFDS, Reps et al. [54]) | **Not used** | Not everything fits IFDS (nested transactions cannot be a finite set of data-flow facts), and SAND wants to stay extensible |
+
+### Context sensitivity example (mine, not from the paper)
+
+A helper `runQuery(String table)` is called from method A with `"students"` and from method B with `"teachers"`. Without cloning, the analysis would blend the two. With the CCG there are two copies, `runQuery@A` and `runQuery@B`, each analyzed with its own caller's information.
+
+### Where your lifecycle intuition connects
+
+Section 6.1.3 says SAND "treats each event handler callback and lifecycle callback as an entry point of the AUT and assumes that the callbacks are independent of each other". As a result:
+
+- it cannot trace data that is used in a *different* lifecycle method than the one where it was read
+- this causes false positives for Unnecessary-Column-Retrieval
+- the authors call inter-callback analysis "an open problem" and point to related work ([63, 64], [8, 52], [3]) that could be plugged in
+
+So the lifecycle is exactly the thing that matters in real apps, but SAND handles it by being conservative about it, not by modeling it.
+
+### Terms
+
+- **AUT**: the Application Under Test, i.e. the app being analyzed.
+- **Call graph**: who calls whom. The **CCG** is a call graph in which each calling context has its own node for a method.
+
+</details>
 
 To further improve efficiency, SAND avoids redundant computation by caching analysis results. There are two kinds of caching mechanisms. First, the outputs of the functions are cached. The analysis results can be reused when multiple detectors that share a common set of functions and target silicas run on the same AUT. The second type of caching is to cache SAND's intermediate analysis result on the CFG. Several analyses that the functions are based on, such as region analysis, have the same analysis results given the same CFG. Such results can be cached and reused. For instance, if getLoopSet is called on two program points that are inside the same method, SAND can build the RT for this method once and reuse the RT. For another example, when computing getUseSet, after a method is visited, SAND caches the used columns and the program points that use them. The cached values are associated with the values of the tainted method parameters.
 
@@ -602,6 +1238,59 @@ The current implementation of SAND is targeted to Android application binaries a
 
 The analyses conducted on the AUT, such as building the CFG and Call Graph (CG), are based on the Soot analysis framework [30]. Soot helped to convert the applications' binaries to its intermediate representation of bytecode, called Jimple. All the analyses conducted by SAND were based on the Jimple bytecode. Our implementation of SAND is available under the Apache Software License v2.0 from https://github.com/USC-SQL/SAND.
 <!-- TODO: ok very important, I need to understand, what are the tools that are being used here for?, is the Soot here because the actors basically downloaded the AUT's directly from the google store and basically just have the binary and not the source code, like listing 1 ?, so the Soot converts it back to something resembles a source code?, which if I understand is still a bitcode called simple?, why doesn't it turn it back to java or kotlin ?  -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Why SAND uses Soot and Jimple (analyzing compiled apps without source code), plus a map of every tool used in SAND
+</summary>
+<p style="color:red;">
+Q: Why is Soot used, is it because the authors only have the compiled apps from Google Play and not the source code, what is Jimple, and why not convert back to Java or Kotlin? Also, what are the other tools in SAND used for?
+</p>
+
+**Short answer.** Yes, your reasoning is right. The 1,000 subject apps were downloaded from Google Play (Section 6), so they are compiled binaries (APKs) without source. Listing 1 is just an illustration of what the code does. SAND is "targeted to Android application binaries" (Section 4.4). Soot reads the binaries and turns them into **Jimple**, which looks like simplified Java but is not source code and not bytecode.
+
+### What Soot and Jimple are
+
+- **Soot** [30] is a framework for analyzing Java and Android programs. SAND uses it to convert the app's binary to Jimple and to build the **CFG** and the **call graph (CG)**.
+- **Jimple** is an **intermediate representation**: typed, "simplified Java"-like three-address code. Each statement does at most one operation, there are explicit local variables, there is no stack, and there are only a handful of statement kinds. The name comes from "simple".
+
+Roughly (approximate syntax) line 7 of Listing 1 looks like this in Jimple:
+
+```
+$i0 = interfaceinvoke $r2.<android.database.Cursor: int getInt(int)>(0);
+```
+
+Also, `"INSERT ..." + id + ")"` becomes a sequence of `StringBuilder.append(...)` calls. That is one reason a dedicated string analysis (Violist) is needed.
+
+### Why not decompile back to Java or Kotlin?
+
+1. **Decompilation is heuristic and lossy.** Real apps are often optimized or obfuscated, and decompilers can fail or produce wrong structure.
+2. **Source languages are rich.** Java and Kotlin have many syntactic forms (lambdas, for-each, try-with-resources, and so on). An analysis would have to handle all of them. Jimple has a small, uniform set of statements.
+3. **Java and Kotlin compile to the same kind of bytecode.** Analyzing at the Jimple level automatically covers both, and covers libraries too.
+4. **The analyses need a clean structure** (statements, CFG, call graph, definitions and uses), and Soot produces exactly that.
+
+So the answer to "something that resembles source code, a bitcode called simple?" is: Jimple resembles source but is an IR *of* the bytecode, not bytecode itself, and not Java.
+
+### Map of the tools and techniques in SAND
+
+| Tool or technique | What it is | Role in SAND | Where in the paper |
+|-------------------|------------|--------------|--------------------|
+| Soot [30] | Analysis framework | Binary to Jimple, CFGs, call graphs. About 42% of run time (about 18 s) | 4.4, 6.2 |
+| Jimple | Code IR | All code analyses operate on it | 4.4 |
+| Violist [33] | String analysis | String model `r`, ψ(r), placeholders, column-name resolution. About 14% of run time | 4.1.1, 4.2.1, 4.2.2 |
+| JSqlParser [58] | SQL parser | Parses the strings in ψ(r) to extract predicates, data values, keywords, selected columns | 4.1.1, 4.2.2, 5 |
+| Reachability analysis [1] | Compiler technique | `getReachableSet` | 4.2.3 |
+| Region analysis, Region Tree [1] | Compiler technique | `getLoopSet` | 4.2.4 |
+| Control dependence analysis [16] | Compiler technique | `getControlDependenceSet` | 4.2.5 |
+| Static taint analysis (FlowDroid-style [3]) | Information-flow tracking | Following the cursor for `getUseSet` | 4.2.2 |
+| Nested-transaction analysis [39] | Counter-based specialized analysis, from the RAT-TRAP work | `getTransactionSet` | 4.2.6 |
+| Cloned Call Graph [45] | Context-sensitive call graph | Inter-procedural analysis | 4.3 |
+| SuSi list [53] | List of untrusted-source APIs | The tainted-API list for the Vulnerable-Query detector | 5 |
+
+Most of these are existing building blocks. The paper's contribution is the **abstractions** (silicas and the seven relationship functions) that package them for database-related antipatterns.
+
+</details>
+
 
 
 ## 5 BUILDING SQL ANTIPATTERN DETECTORS USING SAND
