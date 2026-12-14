@@ -793,26 +793,28 @@ If a statement were entirely unknown, so that ψ(r) is just a bare placeholder, 
 
 **Listing 1: Example program**
 
+
 ```java
-public void main()
-{
-    String userInput = text.getText().toString();
-    Cursor cursor = database.query("students", new String[]{"id", "name", "grade"}, "name = " + userInput, null, null, null, null);
-    while(cursor.moveToNext())
-    {
-        int id = cursor.getInt(0);
-        if(id < 10)
-        {
-            database.beginTransaction();
-            for (int i = 0; i < 10; i++)
-            {
-                database.execSQL("INSERT INTO reg (id) VALUES (" + id + ")");
-            }
-            database.endTransaction();
-        }
-    }
-}
+1  public void main()
+2  {
+3      String userInput = text.getText().toString();
+4      Cursor cursor = database.query("students", new String[]{"id", "name", "grade"}, "name = " + userInput, null, null, null, null);
+5      while(cursor.moveToNext())
+6      {
+7          int id = cursor.getInt(0);
+8          if(id < 10)
+9          {
+10             database.beginTransaction();
+11             for (int i = 0; i < 10; i++)
+12             {
+13                 database.execSQL("INSERT INTO reg (id) VALUES (" + id + ")");
+14             }
+15             database.endTransaction();
+16         }
+17     }
+18 }
 ```
+
 
 ### 4.2 Other Abstractions
 
