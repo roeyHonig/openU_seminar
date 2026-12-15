@@ -1294,6 +1294,75 @@ Most of these are existing building blocks. The paper's contribution is the **ab
 </details>
 
 <!-- TODO: The explanation in details tags of section 4 are excellent regarding the different functions. Please let's have a nice table summerizing each function and it's purpose, what it does, what type of argument it takes and what type of a return value it has -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Cheat-sheet table of every SAND function in Section 4: purpose, argument type, return type, example, users and realization
+</summary>
+<p style="color:red;">
+Q: Can you summarize each SAND function in a table: its purpose, what it does, the type of its argument and the type of its return value?
+</p>
+
+**Notation legend** (from Section 4.1): `S` = all silicas ⟨p, r⟩ of the app under test (AUT). `R` = all string models. `D` = all database interaction points. `P` = all program statements (program points). `Σ*` = the set of all strings. `Z` = integers. The functions fall into two groups. The first group builds and finds silicas (4.1). The second group answers one question per application/database relationship category of Table 2 (4.2).
+
+### Table A: signatures (what goes in, what comes out)
+
+| # | Function (Section) | Argument | Return value | Table 2 category it serves |
+|---|--------------------|----------|--------------|----------------------------|
+| 1 | `getSQLModel` (4.1.1) | `p` ∈ D, a database interaction point | `r` ∈ R, one string model (an expression tree) | SQL statements (builds the model) |
+| 2 | ψ(r) (4.1.1) | `r` ∈ R, a string model | a finite **set of strings** (placeholders stay inside the strings) | SQL statements (concrete text) |
+| 3 | `find` (4.1.2) | a **regex** | a **set of silicas** (subset of S) | SQL statements (selects the silicas of interest) |
+| 4 | `getDefSet` (4.2.1) | `s` ∈ S, a silica | set of pairs ⟨f, placeholder⟩, with f ∈ P and placeholder ∈ Σ* | Input def |
+| 5 | `getUseSet` (4.2.2) | `s` ∈ S, a silica | set of pairs ⟨u, column⟩, with u ∈ P and column ∈ Σ* (or `null`, or ω) | Output use |
+| 6 | `getReachableSet` (4.2.3) | `p` ∈ P, a program point | set of program points g ∈ P | Reach |
+| 7 | `getLoopSet` (4.2.4) | `p` ∈ P, a program point | set of program points l ∈ P (loop **headers**) | Loop |
+| 8 | `getControlDependenceSet` (4.2.5) | `p` ∈ P, a program point | set of pairs ⟨c, i⟩, with c ∈ P (a branching statement) and i ∈ Z (which branch) | Ctrl dep |
+| 9 | `getTransactionSet` (4.2.6) | `p` ∈ D, a database interaction point | set of program points t ∈ P (where the enclosing transactions were opened) | Transaction |
+
+The same signatures in the paper's own notation:
+
+```text
+getSQLModel             : p ∈ D  ↦  r ∈ R
+ψ                       : r ∈ R  ↦  { finite strings }
+find                    : regex  ↦  { s | s ∈ S }
+getDefSet               : s ∈ S  ↦  { ⟨f, placeholder⟩ | f ∈ P, placeholder ∈ Σ* }
+getUseSet               : s ∈ S  ↦  { ⟨u, column⟩      | u ∈ P, column ∈ Σ* }
+getReachableSet         : p ∈ P  ↦  { g | g ∈ P }
+getLoopSet              : p ∈ P  ↦  { l | l ∈ P }
+getControlDependenceSet : p ∈ P  ↦  { ⟨c, i⟩ | c ∈ P, i ∈ Z }
+getTransactionSet       : p ∈ D  ↦  { t | t ∈ P }
+```
+
+### Table B: what each function does
+
+| # | Function | One-line purpose | Example on Listing 1 | Detectors that use it | How it is realized |
+|---|----------|------------------|----------------------|-----------------------|--------------------|
+| 1 | `getSQLModel` | Normalizes whatever DB API is called at `p` into one uniform model of the SQL that can be issued there | Line 13 gives `+ "INSERT INTO reg (id) VALUES (" (+ X7 ")")` | All of them, indirectly: it is how silicas are created | Violist's string IR, extended with the semantics of the different DB APIs |
+| 2 | ψ(r) | Unfolds the tree into concrete SQL strings so they can be matched, parsed and compared | ψ(r at line 13) = {`INSERT INTO reg (id) VALUES (X7)`} | The seven antipatterns that need the concrete SQL (Table 1), plus `find` | Post-order traversal applying the string operations; the result is then parsed with JSqlParser |
+| 3 | `find` | Picks the silicas of interest: those whose SQL can match a regex | `find("^select.*")` returns the line 4 silica. `find("^(insert\|update\|delete).*")` returns the line 13 silica | All 11, as the first step | Locate all DB API call sites, build `r` and ψ(r), keep a silica if at least one string matches |
+| 4 | `getDefSet` | Where do the **external values** spliced into the SQL come from? | {⟨line 7, X7⟩} for the line 13 silica | VQ, PQ, RP | Walk the leaves of `r` and collect the placeholders with their definition points |
+| 5 | `getUseSet` | Where, and which **columns** of the query result does the program use? | One tuple is ⟨line 8, id⟩ for the line 4 silica | LJ, UCR, URR, UQ | Static taint analysis on the cursor plus column identification (string analysis, SQL parser, `find` for `CREATE TABLE`) |
+| 6 | `getReachableSet` | Which program points can execute **after** `p`? | The line 13 call is in `getReachableSet(line 4)` | MPP, MSP, LJ, NC | Standard CFG reachability (fixed-point propagation) |
+| 7 | `getLoopSet` | Which loops **enclose** `p`? | `getLoopSet(line 13)` = {line 5, line 11} | UW, LJ, UQ | Region Tree built from dominators of the CFG |
+| 8 | `getControlDependenceSet` | Which branch decisions must go a certain way for `p` to run? | `getControlDependenceSet(line 13)` = {⟨line 5, 1⟩, ⟨line 8, 1⟩, ⟨line 11, 1⟩} | URR | Standard control dependence analysis |
+| 9 | `getTransactionSet` | Which transactions are **open** when `p` runs, and where were they opened? | `getTransactionSet(line 13)` = {line 10} | UW | Backward propagation in the CFG with a counter of begin/end calls (nested transactions) |
+
+(In the row for `find`, the `\|` inside the regex is an escaped pipe, only needed so the Markdown table renders. The regex itself is `^(insert|update|delete).*`.)
+
+### How the functions fit together
+
+1. `find` (with `getSQLModel` and ψ underneath) produces the **silicas** a detector cares about.
+2. For each silica `s`, the detector asks the relationship functions about it: `s.p` goes into the program-point functions (`getReachableSet`, `getLoopSet`, `getControlDependenceSet`, `getTransactionSet`), while `s` itself goes into `getDefSet` and `getUseSet`.
+3. The detector combines the answers with ordinary Java logic. For example, Unbatched-Writes (Equation 1) is `find("^(insert|update|delete).*")`, plus `getLoopSet(s.p) ≠ ∅`, plus `getTransactionSet(s.p) = ∅`.
+
+### Small details worth noting for your summary
+
+* `getTransactionSet` is declared on `p` ∈ D (an interaction point), while the other three program-point functions are declared on `p` ∈ P. This is consistent with the paper's usage, because D is just the subset of P whose statements call a DB API.
+* The tuple results mean different things despite the similar shape. In `getDefSet` the second component is a **placeholder name** (an unknown value going *in*). In `getUseSet` it is a **column name** (a value coming *out*). In `getControlDependenceSet` it is a **branch number**.
+* `getUseSet` is described in the paper as needed by "three" antipatterns but four are listed (LJ, UCR, URR, UQ). Table 2 confirms four.
+* `getLoopSet` returns the loop **headers**, not the loop bodies, and `getControlDependenceSet` also counts loop conditions as conditionals. That is why lines 5 and 11 appear in both results for line 13.
+
+</details>
 
 ## 5 BUILDING SQL ANTIPATTERN DETECTORS USING SAND
 
@@ -1331,6 +1400,74 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 **Vulnerable-Query (VQ).** The script first locates all the silicas by using the regex ".*", which represents any string. To identify if a tainted source is used to build the SQL statement, the script inspects each silica and checks if any input of the SQL statements represented the silica is returned by a tainted API. The set of instances of this antipattern is described in Equation (4). The script builder can decide the list of tainted APIs. For example, the list by Susi [53] can be used. It contains APIs whose returned values are considered to be untrusted. (This is also the list we use in our evaluation.)
 
 <!-- TODO: explain to me a bit more about what this anti pattern and equation refers to when it talks about tainted API, does this mean like places in the AUT code where user input is entered, or other examples based on the list mentioned?, is this a standard list or it comes from a reference paper in this paper references?, how do the authors, or how ever conducting this SAND analysis is modelling this tainte API's in the code, basically just like a list of programsm points that are considered this AUT tainted API's ? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What a "tainted API" is in the Vulnerable-Query detector (Equation 4): a list of untrusted-source API methods (SuSi), matched against definition points
+</summary>
+<p style="color:red;">
+Q: What does "tainted API" mean in the Vulnerable-Query (VQ) detector and Equation (4)? Is it user-input locations, is the list standard or from a referenced paper, and how does SAND model it in the code?
+</p>
+
+**Short answer.** A tainted API is a **method of an Android/Java library whose return value must be considered untrusted**, because an attacker can influence it (user input, network data, files, other apps). In taint-analysis language it is a **source**. The list is not invented by the SAND authors. They use the SuSi list, which comes from reference [53] in the paper. SAND does not keep a list of program points. It keeps a list of **API method signatures**, and the program points are found by matching.
+
+### Where the paper says this
+
+Section 5, Vulnerable-Query: "The script builder can decide the list of tainted APIs. For example, the list by Susi [53] can be used. It contains APIs whose returned values are considered to be untrusted. (This is also the list we use in our evaluation.)"
+
+The source is reference [53]: Rasthofer, Arzt, Bodden. 2014. *A Machine-learning Approach for Classifying and Categorizing Android Sources and Sinks*. NDSS'14. This is the paper behind the SuSi ("Sources and Sinks") tool. It automatically classifies Android API methods as sources (they return data from outside the app, such as user input) or sinks (they send data out), and groups them into categories. SAND uses only the **sources** part.
+
+The rule behind VQ in Table 1 comes from Livshits and Lam [36], *Finding Security Vulnerabilities in Java Applications with Static Analysis* (USENIX Security 2005), which is the classic "untrusted input flows into a query" idea.
+
+### Reading Equation (4) piece by piece
+
+```text
+T = { s | s ∈ find(".*")
+        ∧ ∃⟨f, placeholder⟩ ( ⟨f, placeholder⟩ ∈ getDefSet(s)
+                              ∧ f invokes a tainted API ) }
+```
+
+| Part | Meaning |
+|------|---------|
+| `s ∈ find(".*")` | Take **every** silica (every DB interaction point), because any SQL statement could contain untrusted input |
+| `⟨f, placeholder⟩ ∈ getDefSet(s)` | Take one external value that is spliced into this statement. `f` is the program statement where that value was defined |
+| `f invokes a tainted API` | The statement `f` is a call to a method that is on the untrusted-source list |
+
+So VQ reports a silica when **at least one external piece of its SQL string was produced by a call to a known untrusted-source API**.
+
+### So is it "places in the AUT where user input enters"?
+
+Yes, but with a precise meaning:
+
+* The **list** is a fixed set of API signatures, such as methods that read text typed by the user, read intent extras, read network or file content, and so on. I have not checked the exact contents of the SuSi list, so I cannot say which specific methods are on it.
+* The **program points** are the statements in the AUT whose invoked method is on that list. They are not stored anywhere in advance. They come out of `getDefSet`, which already tells SAND the definition statement `f` of every external value.
+* The check "does `f` invoke a tainted API" is therefore just: *is the method called at statement `f` one of the signatures on the list?*
+
+### Illustration on Listing 1 (my reading, not worked out in the paper)
+
+* The line 4 query has `X3` in its model, defined at line 3: `String userInput = text.getText().toString();`. `getDefSet` gives ⟨line 3, X3⟩. If `getText()` on a text field is on the list, then the line 4 silica is a Vulnerable-Query.
+* The line 13 statement has `X7`, defined at line 7: `cursor.getInt(0)`. Whether a database read counts as untrusted depends entirely on whether the chosen list contains it. The paper does not say, so treat that as open.
+
+### Two different uses of the word "taint" in the paper
+
+This is easy to mix up:
+
+| Where | What "taint" means | How it is computed |
+|-------|--------------------|--------------------|
+| Section 4.2.2 (`getUseSet`) | The cursor returned by a query is a taint source, and SAND follows it forward to its uses | A static taint analysis in the style of FlowDroid [3] |
+| Section 5, VQ (Equation 4) | A value is tainted if it was produced by an untrusted-source API | **No separate taint analysis.** The data flow was already captured by the string analysis (the placeholder in `r` remembers its definition point), so SAND only checks the definition point against the list |
+
+### Why it is a configurable list
+
+The authors stress that the script builder chooses the list. A detector for a specific app could add its own sources (for instance a custom class that wraps user input), or remove noisy ones. This is part of the paper's extensibility story: the abstractions give the definition points, and the detector supplies the domain knowledge.
+
+### Limitations to keep in mind (my observations, not stated in the paper)
+
+* The rule only checks that the value **comes from** a listed source. It does not check whether the value was sanitized or escaped before being concatenated.
+* Detection is only as good as the list. A source that is missing from it will not be flagged.
+* It is a different thing from Not-Using-Parameterized-Query (PQ), which flags any dynamically built data value regardless of where it came from.
+
+</details>
 
 ```
 (4)  T = {s | s ∈ find(".*")
@@ -1340,6 +1477,55 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 
 **Not-Using-Parameterized-Query (PQ).** The detection of this antipattern starts with finding all the silicas. For each silica, the script checks if any substring at the syntactical positions of data values is defined externally. The set of instances of this antipattern is described in Equation (5). Identifying data values is done by parsing the SQL statement q with a SQL parser [58].
 <!-- TODO: tell me a little about an SQL parser. Is this basically a standard tool to take an sql query string and extract from it the key-values of , like <column name-value inserted into column> ? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- What an SQL parser is (JSqlParser in SAND) and how SAND uses it to pull tables, columns, predicates and data values out of SQL strings
+</summary>
+<p style="color:red;">
+Q: What is an SQL parser? Is it a standard tool that takes an SQL string and extracts things like column names and the values inserted into them?
+</p>
+
+**Short answer.** Yes, it is a standard kind of tool, and your example is one small slice of what it does. An SQL parser reads an SQL string and turns it into a **structured tree** (an abstract syntax tree, AST) that represents the *grammar* of the statement. You then ask the tree for whatever you need: the statement type, the tables, the selected columns, the conditions, the inserted values, a `LIMIT`, and so on. It is the same idea as a compiler's front end, applied to SQL instead of to Java.
+
+SAND uses an existing parser, **JSqlParser** (reference [58], a Java library). The authors did not write one.
+
+### Why a parser and not just regexes
+
+Regexes are enough for the coarse first filter (`find` only needs to know "does this start with select?", see Section 4.1.2). They are not enough for the fine-grained questions, because SQL has nested structure (sub-queries, parentheses, `AND`/`OR`, quoting). A parser handles that structure correctly.
+
+### What it gives you, on the paper's own examples
+
+| SQL string (from the paper) | What the parser exposes |
+|-----------------------------|-------------------------|
+| `INSERT INTO reg (id) VALUES (X7)` | Statement type: insert. Table: `reg`. Columns: `[id]`. Values: `[X7]` |
+| `SELECT id, name, grade FROM students WHERE name = X3` | Statement type: select. Projection (selected columns, in order): `id, name, grade`. Table: `students`. Selection predicate: `name = X3`, with `name` on the left and the data value `X3` on the right |
+| `SELECT * FROM students` | Selected "all columns" marker, table `students` |
+| `CREATE TABLE students (id INT, name TEXT, grade TEXT)` | Table `students` and its column definitions **in order** |
+
+So your picture of "column name and the value inserted into it" is exactly the first row. The parser also covers reads, conditions and table definitions.
+
+### Where SAND uses it (all of this comes from the paper)
+
+| Place | What SAND needs from the parser |
+|-------|----------------------------------|
+| Section 4.1.1 | Seven antipattern detectors (Table 1) need to analyze concrete SQL: projection predicates, selection predicates, data values, keywords. They parse the strings in ψ(r) with JSqlParser |
+| Not-Using-Parameterized-Query (Equation 5) | Find the syntactical positions of **data values** in the query, then check whether the placeholder (an external value) sits at such a position |
+| MPP and MSP (Equation 2 and its sibling) | Separate the projection part from the selection part so that "identical except for the projection predicates" (or the selection predicates) can be tested |
+| Unbounded-Query (Equation 9) | Check whether the query is bounded, for example by a `LIMIT` clause |
+| `getUseSet`, column identification (Section 4.2.2) | For an index like `getInt(0)`, extract the selected columns **in order** and pick the one at that index. For `SELECT *`, parse the `CREATE TABLE` statement to get the column order |
+
+### How it copes with placeholders and invalid SQL
+
+The strings in ψ(r) may contain placeholders such as `X3` and `X7`, and the paper states that "SAND does not require the concrete strings to be grammatically valid SQL". If the parser fails on a string, the detector has to decide what to do. For example, a detector that only needs to know whether a statement is a write can just look at the string prefix instead.
+
+I would guess that placeholders usually parse like any identifier or literal in the position where they sit, which is what makes "is this placeholder at a data-value position?" answerable. The paper does not describe this mechanism, so take it as my inference.
+
+### Standard tool?
+
+Yes. SQL parsers exist for most languages, and they are typically built from a grammar. Two limits are worth knowing: SQL dialects differ (SQLite has its own quirks), and a parser only understands syntax. It does not know what the tables actually contain, which is why SAND needs `CREATE TABLE` statements for the `SELECT *` case.
+
+</details>
 
 ```
 (5)  T = {s | s ∈ find(".*")
@@ -1349,6 +1535,59 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 
 **Not-Caching (NC).** The script first identifies the pairs of silicas that issue select queries and may execute one after another. It then verifies if the SQL statements issued by the two silicas in the pair are identical. This is done by string comparison on the SQL statements returned by the ψ function. The set of instances of this antipattern is shown in Equation (6). The existing technique for this antipattern only analyzes ORM applications and cannot analyze string-based SQL statements [61].
 <!-- TODO: I'd like to ask you something, for the purposes of my summary of the work done in this paper, I wonder, I feel as the process described in eq (6) might produce a lot of false positive, am I right?, what do you think?, I'm asking, cause maybe I didn't get it completely but it seems this is taking the set of strings that can be potentially the sql query at the interaction point and checking if it matches a string from the other set of the other silica, what do you think ?, does the paper mentions this as a source of a lot of false positives ?. You don't have to go a long with my thinking here, just tell me what you think and if it's not decisive you can say that also -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Could Not-Caching (Equation 6) produce many false positives? What the paper reports, and what remains open
+</summary>
+<p style="color:red;">
+Q: Equation (6) compares the possible SQL strings of two reachable queries and reports a match. Does that risk many false positives, and does the paper say so?
+</p>
+
+**Short answer.** Your reading of the equation is right, and the worry is reasonable in principle. But the paper's evidence says the problem is **small in practice**: 4 false positives out of 5,965 reported Not-Caching instances. The paper does acknowledge exactly the mechanism you suspect, though not under that name. Some other concerns I can think of are **not** discussed by the paper. I mark those clearly as my own reasoning, and I cannot settle them from the text alone.
+
+### What Equation (6) says
+
+```text
+T = { ⟨s1, s2⟩ | s1, s2 ∈ find("^select.*")
+               ∧ s2.p ∈ getReachableSet(s1.p)
+               ∧ ∃q1, q2 ( q1 ∈ ψ(s1.r) ∧ q2 ∈ ψ(s2.r) ∧ q1 = q2 ) }
+```
+
+Two select silicas are reported if the second can run after the first **and** there exists one string in the first silica's set that is equal to one string in the second's. You read it correctly: it is an "exists a matching pair" test over two sets of alternatives.
+
+### What the paper itself says
+
+1. **The numbers (Table 3, Not-Caching).** SAND reports 5,961 true positives and 4 false positives. That is a precision of about 99.93%. The overall 99.4% to 100% range in the paper is dominated by other rows (MSP and UCR are the lowest).
+2. **The cause it names (Section 6.1.3).** The string analysis "was safe but imprecise in handling conditional string values": if a branch decides the value of a string, all branches are treated as feasible. This "ultimately led to several false-positives in detecting Not-Caching and Not-Merging-Selection-Predicates". This is exactly the "set of alternatives" mechanism you spotted. If one of the alternatives in ψ(s1.r) equals one in ψ(s2.r) only through an infeasible path combination, the pair is reported although the two queries never really coincide.
+3. **The comparison (Table 3, "Modified" column).** The authors' version restricted to hard-coded strings finds fewer Not-Caching instances (4,478 vs 5,961), with the same 4 false positives. So the extra string modeling gains true positives without adding false ones.
+
+### Why the effect is small (the paper's evidence plus my reading)
+
+* Most statements have a **single** string in ψ(r). The paper reports that only 13% of the interaction points have the whole SQL hard-coded, but a model with placeholders is still typically one string with unknowns, not many alternatives. Alternatives only arise when branches or choices change the SQL text itself.
+* The two-sided equality is strict. Two strings must match completely, not just partly, so accidental matches are rare.
+* Placeholders are unique per definition point (Section 4.2.1). Two queries that both contain `X3` really share the same definition site for that value.
+
+### Concerns the paper does not discuss (my reasoning, not from the paper)
+
+These are conceptual, so keep them labeled as such in your summary:
+
+| Concern | Why it could matter |
+|---------|---------------------|
+| An **intervening write** | Two identical reads, with an `UPDATE` or `INSERT` between them, may legitimately return different data. Caching the first result would then be wrong. Equation (6) only checks reachability, not what happens in between |
+| "Can run after" is not "will run after" | `getReachableSet` is an over-approximation, so some reported pairs may never execute in one flow |
+| Same placeholder, different runtime value | The same definition site can yield different values at different times, for example inside a loop, so two textually identical queries may not return the same rows |
+| How "true positive" is defined | Section 6.1.1 counts an instance as true when it "conformed to the definition of the corresponding SQL antipattern". That is a **definition-level** check. A pair with an intervening write might still count as a true positive, even if it is not worth fixing |
+
+### What I think, and how decisive it is
+
+* **Empirically**, the paper gives little reason to expect many false positives for NC. The measured rate is tiny.
+* **Conceptually**, your instinct is sound that the rule is permissive. The reported precision is mostly a statement about **pattern conformance**, judged by the authors through manual inspection of decompiled code, not about whether each finding is a worthwhile fix.
+* It is **not decisive** from the paper alone. Recall was not measured at all (Section 6.1.1), and the question "how many reported cases are actually harmful" was not studied.
+
+A fair one-line wording for your summary: *"Not-Caching reports reachable pairs of select queries with an identical possible SQL string; the authors measured 4 false positives in 5,965 reports, attributing them to treating all string branches as feasible, while the paper does not examine side effects such as intervening writes."*
+
+</details>
 
 ```
 (6)  T = {⟨s1, s2⟩ | s1, s2 ∈ find("^select.*")
@@ -1365,6 +1604,66 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 **Unnecessary-Row-Retrieval (URR).** For each silica s that issues a select query, the script checks if the following case exists. A selected column is used in an if statement, i.e., ∃⟨u0, c0⟩(⟨u0, c0⟩ ∈ getUseSet(s) ∧ u0 is an If statement ∧ c0 ≠ null). The other program points that use the read data are control dependent on this if statement, i.e., ∀⟨u, c⟩(⟨u, c⟩ ∈ getUseSet(s) ∧ u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(p)). The set of instances is described in Equation (8).
 <!-- TODO: I have 2 questions. 1). It seems to be a small inconsistency between the equation (8) and the sentence "u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(p)" in the paragraph above it. It seems that they used p inside getControlDependenceSet(p)and not u as in the equation. Am I right? And if so who is right?, I think the equation, what do you think?. 2). My second question is, can you please explain to me this part "∀⟨u, c⟩(⟨u, c⟩ ∈ getUseSet(s)
                ∧ u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(u))" in the equation?  -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Equation (8) for Unnecessary-Row-Retrieval: the p vs u inconsistency (the equation is right) and a line-by-line reading of the ∀ clause
+</summary>
+<p style="color:red;">
+Q: (1) The prose before Equation (8) writes getControlDependenceSet(p) while the equation writes getControlDependenceSet(u). Is that an inconsistency, and which one is right? (2) What exactly does the clause ∀⟨u, c⟩(⟨u, c⟩ ∈ getUseSet(s) ∧ u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(u)) mean?
+</p>
+
+### Question 1: p versus u
+
+**You are right, and the equation is the correct one.** In the prose the formula is written as `∀⟨u, c⟩(⟨u, c⟩ ∈ getUseSet(s) ∧ u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(p))`. In that formula, `u` is the variable being quantified, and `p` is **never introduced**. It is a free, undefined symbol there. In the rest of the paper `p` usually means the interaction point `s.p` of a silica, and using it here would test whether the `if` guards the **query call itself**, which is not what the antipattern is about. The equation writes `getControlDependenceSet(u)`, which asks the intended question: *is the `if` among the decisions guarding this particular use `u`?* So the prose has a typo (most likely a leftover of the symbol `p` from the function's definition in Section 4.2.5, where its parameter is named `p`).
+
+A second, smaller looseness is in both versions: `getControlDependenceSet` returns **pairs** ⟨c, i⟩, but the formula writes `u0 ∈ getControlDependenceSet(...)` as if it returned statements. Read it as "u0 appears as the `c` component of some pair in the set". Section 4.2.5 says it more carefully: "If there is a tuple that exists in all the return sets, it means that the given program points are guarded by the same branch of a conditional statement". The equation does not force the **same branch number** `i` for all uses. For an `if` whose uses are all inside the true branch, that is what you would want, but the formula as written does not say it.
+
+### Question 2: reading the ∀ clause
+
+The full condition of Equation (8), in two parts:
+
+```text
+∃⟨u0, c0⟩ ( ⟨u0, c0⟩ ∈ getUseSet(s)  ∧  u0 is an If statement  ∧  c0 ≠ null
+            ∧  ∀⟨u, c⟩ ( ⟨u, c⟩ ∈ getUseSet(s) ∧ u ≠ u0
+                         ⟹  u0 ∈ getControlDependenceSet(u) ) )
+```
+
+**Part A (the ∃ part): find "the filter".** There is some use `u0` of the query result that is an `if` statement and reads an actual column (`c0 ≠ null`). This is the in-app filtering condition, for example `if (id < 10)`.
+
+**Part B (the ∀ part): every other use is guarded by that filter.**
+
+* `∀⟨u, c⟩ (...)` means: for **every** tuple ⟨u, c⟩ in the use set.
+* Inside the parentheses, `A ∧ B ⟹ C` reads "if A and B, then C". Here A is `⟨u, c⟩ ∈ getUseSet(s)` (this is a use of the result), B is `u ≠ u0` (and it is not the `if` itself), and C is `u0 ∈ getControlDependenceSet(u)` (so the `if` is among the decisions that must go a certain way for `u` to execute).
+* `u ≠ u0` is there because an `if` is not control dependent on itself.
+
+In plain words: **there is one `if` that reads a column, and all other uses of the fetched data only run inside that `if`.** If so, rows that fail the `if` are fetched but never used, and the filter could have been put in the SQL `WHERE` clause. That is the Unnecessary-Row-Retrieval antipattern.
+
+### Worked example
+
+```java
+Cursor c = db.rawQuery("SELECT * FROM orders", null);
+while (c.moveToNext()) {
+    if (c.getInt(statusCol) == 1) {          // u0: the if, uses column status
+        process(c.getString(nameCol));       // u : guarded by u0, true branch
+        audit(c.getString(idCol));           // u : guarded by u0, true branch
+    }
+}
+```
+
+Here `u0` is the `if`. Both other uses are control dependent on `⟨u0, 1⟩`, so the ∀ clause holds and the query is reported. If a third use, such as `log(c.getString(nameCol))`, sat **outside** the `if`, the ∀ clause would fail for that use, because that row's data is needed regardless of the filter. No report, which is correct.
+
+### A subtlety I noticed (my observation; hedged because the equation and the real script may differ)
+
+The ∀ ranges over **all** tuples in `getUseSet(s)`, and Section 4.2.2 says that a use of the cursor itself without a column, such as `cursor.moveToNext()` at line 5 of Listing 1, is also recorded, with annotation `null`. That use is in the `while` header and is **not** guarded by the `if` inside the loop. Read literally, the ∀ clause would then fail for every typical loop-over-cursor pattern, including the example above, and the antipattern would almost never fire.
+
+The most likely explanation is that the actual detector script only considers column uses (`c ≠ null`), or treats the cursor-iteration calls differently, but the paper does not say. If this matters for your summary, the authors' implementation at `https://github.com/USC-SQL/SAND` would show what the script really does.
+
+### Short version for your summary
+
+URR (Equation 8) = "there is an `if` that reads a fetched column, and every other use of the fetched data is control dependent on that `if`". The `p` in the prose is a typo for `u`; the equation's `u` is correct.
+
+</details>
 
 ```
 (8)  T = {s | s ∈ find("^select.*")
@@ -1383,7 +1682,70 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 ```
 
 **Readable-Password (RP).** To detect this antipattern, the script first identifies the SQL statements that may include sensitive information. Then it searches for password comparisons by using the regex ("​.*password = .*"). Lastly, it checks if the value of the password has been encrypted, as shown in Equation (10). The existing study proposes a rule to identify this antipattern [27], but there is no existing detection technique for this antipattern.
-<!-- TODO: explain to me something cause I'm a bit confused, doesn't the set of the returned silicas for this anti pattern should check if the value of the password has not been encrypted ? , I mean, not being encrypted is the problem, no? --> 
+<!-- TODO: explain to me something cause I'm a bit confused, doesn't the set of the returned silicas for this anti pattern should check if the value of the password has not been encrypted ? , I mean, not being encrypted is the problem, no? -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Readable-Password (Equation 10): why the equation as printed seems to have the opposite polarity, and what it should logically say
+</summary>
+<p style="color:red;">
+Q: Readable-Password is about passwords that are NOT encrypted, so shouldn't Equation (10) check that the password value has not been encrypted? Why does it say "f invokes an encryption API"?
+</p>
+
+**Short answer.** You are right about the logic. The antipattern is a **readable** (unencrypted) password, so the detector must report a statement when the password value does **not** come from an encryption API. Read literally, Equation (10) as printed has the opposite condition: it selects silicas where the value **does** come from an encryption API, which are the *safe* ones. The most plausible explanation is a missing negation (`¬`) in the paper. This is my inference. The paper itself never states that polarity explicitly, so treat it as a probable typo, not a certainty.
+
+### What the paper says
+
+Prose in Section 5: the script "first identifies the SQL statements that may include sensitive information. Then it searches for password comparisons by using the regex `.*password = .*`. Lastly, it checks if the value of the password has been encrypted, as shown in Equation (10)." The sentence says the script **checks whether** the value was encrypted. It does not say whether it reports the encrypted case or the unencrypted case.
+
+Table 1 words the rule the same way: "check this sensitive data has been encrypted". The antipattern, per Karwin [27] (the *SQL Antipatterns* book that defines Readable-Password), is storing or comparing passwords in plain, readable form.
+
+The equation:
+
+```text
+(10)  T = { s | s ∈ find(".*password = .*")
+              ∧ ∃⟨f, x⟩ ( ⟨f, x⟩ ∈ getDefSet(s)
+                          ∧ x is at the position after "password ="
+                          ∧ f invokes an encryption API ) }
+```
+
+and the sentence right before it says that the set of instances of the antipattern is described in Equation (10), so `T` is meant to be the set of **antipattern instances**.
+
+### Reading it literally
+
+* `find(".*password = .*")` gives all silicas with a password comparison.
+* `⟨f, x⟩ ∈ getDefSet(s)` with `x` at the position after `password =` selects the external value being compared with the password column.
+* `f invokes an encryption API` says that value was produced by an encryption call.
+
+So `T` as printed = "password comparisons whose compared value **is** produced by an encryption API". That is the set of **good** cases.
+
+### What it most likely should say
+
+The logically consistent version negates the last condition:
+
+```text
+T = { s | s ∈ find(".*password = .*")
+          ∧ ∃⟨f, x⟩ ( ⟨f, x⟩ ∈ getDefSet(s)
+                      ∧ x is at the position after "password ="
+                      ∧ ¬( f invokes an encryption API ) ) }
+```
+
+meaning "there is a value compared with the password column whose definition is **not** an encryption call". A stricter alternative would require that **no** definition point of that value is an encryption call. The paper does not say which variant the script uses. With the ∃ form, one unencrypted path is enough to report.
+
+### Practical note for the earlier table in your document
+
+In the answer about `getDefSet`, the row for Readable-Password describes the equation literally ("is `x` right after `password =`, and does `f` call an encryption API?"). That describes the **check**, which is right as a description of the equation, but the antipattern is reported when that check fails, not when it passes. Keep this in mind when you summarize.
+
+### Two further caveats (my inference, not from the paper)
+
+* If a password is **hard-coded** into the SQL, there is no placeholder and `getDefSet` has no matching pair. The existential form (with or without negation) would then not fire. The paper does not discuss this case.
+* What counts as an "encryption API" must be defined by the script builder, as with the tainted-API list in Vulnerable-Query. Hashing and encryption APIs differ, and the paper does not say which methods are included.
+
+### Why this does not threaten the paper's results
+
+Table 3 reports 53 true positives and 0 false positives for Readable-Password, in 8 apps, and the authors inspected each reported instance manually (Section 6.1.1). If the script had really reported the encrypted cases, a manual inspection would have found them to be false positives. The clean result suggests the **implemented** detector has the right polarity and that the issue is in the printed equation. It is still just an inference, and the public implementation at `https://github.com/USC-SQL/SAND` would settle it.
+
+</details> 
 
 ```
 (10)  T = {s | s ∈ find(".*password = .*")
