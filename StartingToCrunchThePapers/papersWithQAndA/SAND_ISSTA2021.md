@@ -1293,7 +1293,7 @@ Most of these are existing building blocks. The paper's contribution is the **ab
 
 </details>
 
-
+<!-- TODO: The explanation in details tags of section 4 are excellent regarding the different functions. Please let's have a nice table summerizing each function and it's purpose, what it does, what type of argument it takes and what type of a return value it has -->
 
 ## 5 BUILDING SQL ANTIPATTERN DETECTORS USING SAND
 
@@ -1330,6 +1330,8 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 
 **Vulnerable-Query (VQ).** The script first locates all the silicas by using the regex ".*", which represents any string. To identify if a tainted source is used to build the SQL statement, the script inspects each silica and checks if any input of the SQL statements represented the silica is returned by a tainted API. The set of instances of this antipattern is described in Equation (4). The script builder can decide the list of tainted APIs. For example, the list by Susi [53] can be used. It contains APIs whose returned values are considered to be untrusted. (This is also the list we use in our evaluation.)
 
+<!-- TODO: explain to me a bit more about what this anti pattern and equation refers to when it talks about tainted API, does this mean like places in the AUT code where user input is entered, or other examples based on the list mentioned?, is this a standard list or it comes from a reference paper in this paper references?, how do the authors, or how ever conducting this SAND analysis is modelling this tainte API's in the code, basically just like a list of programsm points that are considered this AUT tainted API's ? -->
+
 ```
 (4)  T = {s | s ∈ find(".*")
              ∧ ∃⟨f, placeholder⟩(⟨f, placeholder⟩ ∈ getDefSet(s)
@@ -1337,6 +1339,7 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 ```
 
 **Not-Using-Parameterized-Query (PQ).** The detection of this antipattern starts with finding all the silicas. For each silica, the script checks if any substring at the syntactical positions of data values is defined externally. The set of instances of this antipattern is described in Equation (5). Identifying data values is done by parsing the SQL statement q with a SQL parser [58].
+<!-- TODO: tell me a little about an SQL parser. Is this basically a standard tool to take an sql query string and extract from it the key-values of , like <column name-value inserted into column> ? -->
 
 ```
 (5)  T = {s | s ∈ find(".*")
@@ -1345,6 +1348,7 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 ```
 
 **Not-Caching (NC).** The script first identifies the pairs of silicas that issue select queries and may execute one after another. It then verifies if the SQL statements issued by the two silicas in the pair are identical. This is done by string comparison on the SQL statements returned by the ψ function. The set of instances of this antipattern is shown in Equation (6). The existing technique for this antipattern only analyzes ORM applications and cannot analyze string-based SQL statements [61].
+<!-- TODO: I'd like to ask you something, for the purposes of my summary of the work done in this paper, I wonder, I feel as the process described in eq (6) might produce a lot of false positive, am I right?, what do you think?, I'm asking, cause maybe I didn't get it completely but it seems this is taking the set of strings that can be potentially the sql query at the interaction point and checking if it matches a string from the other set of the other silica, what do you think ?, does the paper mentions this as a source of a lot of false positives ?. You don't have to go a long with my thinking here, just tell me what you think and if it's not decisive you can say that also -->
 
 ```
 (6)  T = {⟨s1, s2⟩ | s1, s2 ∈ find("^select.*")
@@ -1359,6 +1363,8 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 ```
 
 **Unnecessary-Row-Retrieval (URR).** For each silica s that issues a select query, the script checks if the following case exists. A selected column is used in an if statement, i.e., ∃⟨u0, c0⟩(⟨u0, c0⟩ ∈ getUseSet(s) ∧ u0 is an If statement ∧ c0 ≠ null). The other program points that use the read data are control dependent on this if statement, i.e., ∀⟨u, c⟩(⟨u, c⟩ ∈ getUseSet(s) ∧ u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(p)). The set of instances is described in Equation (8).
+<!-- TODO: I have 2 questions. 1). It seems to be a small inconsistency between the equation (8) and the sentence "u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(p)" in the paragraph above it. It seems that they used p inside getControlDependenceSet(p)and not u as in the equation. Am I right? And if so who is right?, I think the equation, what do you think?. 2). My second question is, can you please explain to me this part "∀⟨u, c⟩(⟨u, c⟩ ∈ getUseSet(s)
+               ∧ u ≠ u0 ⟹ u0 ∈ getControlDependenceSet(u))" in the equation?  -->
 
 ```
 (8)  T = {s | s ∈ find("^select.*")
@@ -1377,6 +1383,7 @@ To evaluate the efficacy of the abstractions powering SAND, and perform the most
 ```
 
 **Readable-Password (RP).** To detect this antipattern, the script first identifies the SQL statements that may include sensitive information. Then it searches for password comparisons by using the regex ("​.*password = .*"). Lastly, it checks if the value of the password has been encrypted, as shown in Equation (10). The existing study proposes a rule to identify this antipattern [27], but there is no existing detection technique for this antipattern.
+<!-- TODO: explain to me something cause I'm a bit confused, doesn't the set of the returned silicas for this anti pattern should check if the value of the password has not been encrypted ? , I mean, not being encrypted is the problem, no? --> 
 
 ```
 (10)  T = {s | s ∈ find(".*password = .*")

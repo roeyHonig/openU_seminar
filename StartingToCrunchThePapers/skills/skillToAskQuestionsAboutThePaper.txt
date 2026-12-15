@@ -11,7 +11,7 @@ As you can see throughout the text, I've added comment tags in the format:
 These are questions about the paper that I need your help answering me. The questions are usually just below the sentence or paragraph that have made me ask the question.
 
 Your task is to:
-1). Read the all paper
+1). Read the all paper (including existing <details> tags)
 2). analyse my question, in the comment tags, based on reading the entire paper!
 3). Conclude an appropriate answer.
 4). For each question, produce for me, in raw markdown, the following details tag:
