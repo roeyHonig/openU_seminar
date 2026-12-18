@@ -1774,6 +1774,69 @@ We were not able to obtain the number of false-negatives nor compute the recall.
 
 As a baseline, we compared the accuracy of the SAND detectors against the original detector techniques defined in the literature. However, many of the original techniques did not make their tools available or targeted different programming languages (Ruby, PHP, Java, etc) and platforms. To address this issue, we modified SAND's underlying analyses to match the assumptions that the original techniques made about the characteristics of the database access code. For example, some SQL antipatterns detectors assumed that the SQL statements were defined as hard-coded strings or that there was a one-to-one mapping from the API to the SQL statement. We configured SAND as needed and ran these modified detectors on the same set of subject apps and compared the detection results with the full-featured SAND detectors. In this way, we were able to evaluate the value of the SAND design of the abstractions on the detection accuracy.
 <!-- TODO: Can you please explain the #DB points column and the # Apps column in table 3 please.I understand the columns of TP vs FP. I understand one side of the / is the TP and the other side is the FP. But in columns #DB points and # Apps I don't understand the /  -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Reading the "# DB points" and "# Apps" columns of Table 3: the same TP/FP split, but counting distinct interaction points and distinct apps instead of instances
+</summary>
+<p style="color:red;">
+Q: In Table 3, what do the "# DB points" and "# Apps" columns mean, and what does the "/" in them separate?
+</p>
+
+**Short answer.** The "/" means the same thing in all three SAND columns: **left of the slash = the true-positive side, right of the slash = the false-positive side**. What changes is *what is being counted*:
+
+| Column | What is counted | Left of "/" | Right of "/" |
+|--------|-----------------|-------------|--------------|
+| # TPs/FPs (SAND) | **Detected instances** of the antipattern | Instances judged true positives | Instances judged false positives |
+| # DB points | **Distinct database interaction points** (the `p` of the silicas, i.e. the API call sites) involved in those instances | Distinct points involved in the true-positive instances | Distinct points involved in the false-positive instances |
+| # Apps | **Distinct apps** (out of the 1,000) that contain those instances | Apps containing at least one true positive | Apps containing at least one false positive |
+
+This is what Section 6.1.2 says in one sentence: "The table also lists the number of distinct database interaction points associated with these TPs and FPs and the number of apps that contain these TPs and FPs."
+
+### Why instances and DB points can differ: what one "instance" is
+
+Recall from Section 5 that an instance is either **one silica** or a **pair of silicas**:
+
+| Kind of detector | Instance is | Antipatterns |
+|------------------|-------------|--------------|
+| Single-silica | One silica `s` (one interaction point) | UW, VQ, PQ, UCR, URR, UQ, RP |
+| Pair-based | A pair ⟨s1, s2⟩ of two silicas | MPP, MSP, LJ, NC |
+
+* For single-silica antipatterns, **one instance = one interaction point**, so the first two columns are identical. You can see that in the table: UW 990/990, VQ 2,398/2,398, PQ 1,748/1,748, UCR 2,939/2,939 (and 18/18 on the FP side), URR 108/108, UQ 1,517/1,517, RP 53/53.
+* For pair-based antipatterns, an instance involves **two** points, and the same point can take part in many pairs. So the numbers differ:
+
+| Antipattern | Instances (TPs) | Distinct DB points (TPs) | What it tells you |
+|-------------|-----------------|--------------------------|-------------------|
+| MPP | 262 | 156 | Fewer points than pairs: points are reused across pairs |
+| MSP | 8,696 | 508 | Many queries that can each follow many others, so pairs multiply |
+| NC | 5,961 | 1,144 | Same effect |
+| LJ | 111 | 173 | More points than pairs, because each pair brings two points and only some are shared |
+
+A way to see why pairs multiply: if 10 similar select queries can all execute one after another, that is up to 45 pairs but only 10 interaction points. The point count is the better measure of "how many places in the code are affected", and the instance count is the better measure of "how many times the rule fired".
+
+### A sanity check that the false-positive side works the same way
+
+Not-Caching has 4 false-positive pairs and **8** distinct points on the FP side (4 pairs × 2 points each, with no sharing). Single-silica rows behave the other way: UCR has 18 FPs and 18 points.
+
+### Reading the "# Apps" column
+
+* "151/0" for UW means 151 apps contain at least one true Unbatched-Writes instance and **0** apps contain a false one.
+* "270/6" for UCR means 270 apps contain at least one true instance and 6 apps contain at least one false instance.
+* The two sides of the slash are **not a partition of apps**. An app can appear on both sides (it may have true and false instances), so you cannot add them up to get a number of apps.
+* The column also cannot be summed **down** the rows. The TP side adds up to 1,186, but only 383 apps in total contain at least one antipattern (Section 6.1.3, 38% of the 1,000 apps). The same app is counted once per antipattern it contains, so affected apps contain about three different antipatterns on average (1,186 / 383, my calculation).
+
+### What you can read out of these columns for your summary
+
+* **Concentration:** MSP has 8,696 true instances but only 21 apps and 508 points. So a small number of apps account for a very large number of pairs (my inference from the ratios). UQ, by contrast, is the most widespread: 319 apps, nearly a third of the whole benchmark.
+* **Precision is only reported at the instance level.** The 99.4% to 100% range in the paper is computed from the first column. If you compute the same ratio on distinct points, MSP is 508 true points against 32 false ones, about 94% (my calculation), because its false positives are spread over relatively many points compared with how heavily the true instances are duplicated through pairs. The paper does not report this view, so it is only a way of looking at the table, not a claim by the authors.
+* **The false positives are localized:** MSP's 48 false instances come from a single app, NC's 4 from 4 apps, and UCR's 18 from 6 apps.
+
+### Two other details about the table
+
+* **"# TPs/FPs (Modified)"** is the same instance count for the restricted versions of the detectors (the ones configured with the assumptions of the original techniques, see Section 6.1.1). It has no points or apps breakdown. "N/A" marks antipatterns whose original technique made no assumption about how SQL is built, so there is nothing to compare.
+* **An apparent inconsistency to be aware of (my arithmetic):** Section 4.1.1 says that "among 13,418 different database interaction points associated with the detected instances", 44% had a placeholder. But summing the "# DB points" column of Table 3 gives 11,734 on the TP side and 58 on the FP side, about 11,800 in total. The number of **distinct** points over all antipatterns cannot exceed this sum, and in fact should be lower, since the same point can be flagged by several antipatterns (for example, VQ and PQ both look at every silica). The 13,418 may count something slightly different, and the paper does not explain it, so do not rely on the two figures together without checking.
+
+</details>
 
 **Table 3: Analysis results**
 
