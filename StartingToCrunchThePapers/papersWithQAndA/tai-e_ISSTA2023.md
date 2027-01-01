@@ -14,6 +14,206 @@ Static analysis is a mature field with applications to bug detection, security a
 
 In this work, we take a step forward by discussing the design trade-offs for the crucial components of a static analysis framework for Java, and select the designs by following the **HGDC (Harnessing the Good Designs of Classics)** principle: for each crucial component of a static analysis framework, we compare the design choices made for it (possibly) by different classic frameworks such as Soot, Wala, Doop, SpotBugs and Checker, and choose arguably a more appropriate one; but if none is good enough, we then propose a better design. These selected or newly proposed designs finally constitute **Tai-e**, a new static analysis framework for Java, which has been implemented from scratch. Tai-e is novel in the designs of several aspects like IR, pointer analysis and development of new analyses, etc., leading to a developer-friendly (easy-to-learn and easy-to-use) analysis framework. To the best of our knowledge, this is the first work that systematically explores the designs and implementations of various static analysis frameworks for Java. We expect it to provide useful materials and viewpoints for building better static analysis infrastructures, and we hope that it could draw more attentions of the community to this challenging but tangible topic.
 <!-- TODO: I am new to a lot of concepts in this paper, since I know to write java code but not writing static analysis using a framework. I want you to explain to me about intermediate representation, control flow graph construction and points-to/alias information computation. I'd like a little detail explanation about the math, like the graph and how these technics are both very much needed to exist as an API of a astatic analysis framework for people we build static analysis tools and also a little bit about how they are actually contracted in the java world, and I guess they actually take the byte code, right , so I need to understand what is the good thing they provide and how they are constructed , at least in a surface level explainatation -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Intermediate representation, control flow graphs and points-to analysis: what they are, the math behind them, how they are built for Java, and why a framework must provide them
+</summary>
+<p style="color:red;">
+Q: What are IR, CFG construction and points-to/alias analysis, how are they built for Java (from bytecode?), and why must a static analysis framework offer them as APIs?
+</p>
+
+### The big picture
+
+Static analysis answers questions about what a program **may do** without running it, for example "can this user input reach this SQL query?". Raw Java code is awkward to analyze, so a framework turns it into progressively richer structures:
+
+```
+.java ──javac──> .class (bytecode)
+                     │  frontend
+                     ▼
+      IR + class hierarchy                  (what does each instruction do?)
+          │                      │
+          ▼                      ▼
+   Control Flow Graph      Pointer analysis
+   (in what order can      (which objects can each variable refer to?)
+    statements run?)         + call graph (which methods can each call reach?)
+          │                      │
+          └──────────┬───────────┘
+                     ▼
+   Your analysis: bug detector, taint analysis, optimizer, ...
+```
+
+### 1. Intermediate Representation (IR)
+
+**Do frameworks read bytecode?** Mostly yes. Bytecode is what is actually available for libraries, including the JDK, and `javac` has already resolved much of Java's syntax (overloading, inner classes and so on). There are exceptions: the paper notes (Section 6.5) that Checker analyzes only source code.
+
+But bytecode itself is inconvenient to analyze because it is **stack based**: instructions push and pop an operand stack, so the operands are implicit. Take this method:
+
+```java
+static int f(int a, int b) {
+    int x = a + b * 2;
+    if (x > 0) {
+        x = x - 1;
+    }
+    return x;
+}
+```
+
+Its bytecode looks like this:
+
+```
+ 0: iload_0        // push a
+ 1: iload_1        // push b
+ 2: iconst_2       // push 2
+ 3: imul           // pop two, push b*2
+ 4: iadd           // pop two, push a+(b*2)
+ 5: istore_2       // x = pop
+ 6: iload_2
+ 7: ifle 14        // if x <= 0 jump to 14
+10: iload_2
+11: iconst_1
+12: isub
+13: istore_2
+14: iload_2
+15: ireturn
+```
+
+To know what `iadd` adds, you must simulate the stack. A frontend does that once and produces a **three-address code** IR, where each statement names its operands and performs at most one operation (illustrative, the exact temporary names differ):
+
+```
+0:  c2 = 2;
+1:  t0 = b * c2;
+2:  t1 = a + t0;
+3:  x = t1;
+4:  c0 = 0;
+5:  if (x > c0) goto 7;
+6:  goto 10;
+7:  c1 = 1;
+8:  t2 = x - c1;
+9:  x = t2;
+10: return x;
+```
+
+Notice that constants are held in temporary variables. This is why Figure 1 of the paper asks `op2.isConst()` on a `Var`.
+
+**What the IR gives you:**
+
+- A small, regular set of statement kinds (`New`, `Copy`, `LoadField`, `StoreField`, `Binary`, `Invoke`, `If`, ...). In Tai-e, each one is a class in `pascal.taie.ir.stmt`.
+- Explicit operands with names and static types.
+- Around the method bodies, a model of the program: classes, fields, methods, types and the **class hierarchy** (needed to resolve virtual calls).
+
+**How it is built in the Java world:**
+
+- **Soot** produces its own IR, mainly Jimple.
+- **WALA** produces an IR in SSA form (Static Single Assignment: each variable is assigned exactly once).
+- **Tai-e** has its own IR. The code base you attached has a legacy frontend (`frontend/soot`) that converts Soot's output into Tai-e IR, and a newer Tai-e frontend (`frontend/java`), which is the default since version 0.5.4, released after the paper. Android analysis still uses the Soot one.
+
+### 2. Control Flow Graph (CFG)
+
+A CFG is a directed graph $G = (N, E)$:
+
+- $N$ is the set of nodes: statements, or **basic blocks** (straight-line runs of statements), plus artificial `Entry` and `Exit` nodes.
+- $E \subseteq N \times N$: there is an edge $(n_1, n_2)$ if $n_2$ may execute immediately after $n_1$.
+
+For the IR above:
+
+```
+Entry → 0 → 1 → 2 → 3 → 4 → 5
+5  ──IF_TRUE──>   7 → 8 → 9 → 10
+5  ──IF_FALSE──>  6 ──GOTO──> 10
+10 ──RETURN──>    Exit
+```
+
+**Construction** is simple for normal flow. Walk through the statements: `goto` gets one edge to its target, `if` gets two edges (target and next statement), `switch` gets one per case plus a default, `return` goes to `Exit`, and everything else falls through. You can read exactly this in `CFGBuilder.buildNormalEdges`.
+
+The hard part in Java is **exceptions**. Many instructions can throw implicitly (`NullPointerException`, `ArithmeticException`, ...), so the framework must decide which exceptional edges to add. As Section 3.2 explains, Tai-e lets you choose (the `exception` option of the `cfg` analysis) and labels edges with a kind such as `IF_TRUE` or `CAUGHT_EXCEPTION`.
+
+**Why it matters: data-flow analysis.** The CFG is the road along which facts travel. For a forward analysis:
+
+$$IN[s] = \bigsqcup_{p \in pred(s)} OUT[p] \qquad OUT[s] = f_s(IN[s])$$
+
+- $\sqcup$ is the **meet/join** operator, which merges facts from different paths.
+- $f_s$ is the **transfer function**, which describes the effect of statement $s$.
+
+These equations are recomputed until nothing changes (a **fixed point**). This terminates when the facts form a lattice of finite height and the transfer functions are **monotone** (more input never gives less output).
+
+These are the three things the paper says a developer specifies, and they map to Tai-e's `DataflowAnalysis` interface: `newBoundaryFact` and `newInitialFact`, `transferNode` (and `transferEdge`), and `meetInto`. You write the rules, and the framework's solver does the iteration.
+
+### 3. Points-to and alias analysis
+
+**The problem:** in Java, variables hold references. After `b = a; b.f = secret;`, reading `a.f` also gives `secret`. You cannot see this unless you know that `a` and `b` may refer to the same object.
+
+- $pt(v)$ is the set of abstract objects that $v$ may point to.
+- $x$ and $y$ **may alias** if $pt(x) \cap pt(y) \neq \emptyset$.
+
+A running program can create unboundedly many objects, so the usual abstraction is **one abstract object per allocation site** (per `new` statement).
+
+**Andersen's algorithm**, the core of all the frameworks compared in Section 3.1, turns statements into set-inclusion constraints:
+
+| Statement | Constraint |
+|---|---|
+| `x = new T()` (site $o_i$) | $o_i \in pt(x)$ |
+| `x = y` | $pt(y) \subseteq pt(x)$ |
+| `x.f = y` | for each $o \in pt(x)$: $pt(y) \subseteq pt(o.f)$ |
+| `x = y.f` | for each $o \in pt(y)$: $pt(o.f) \subseteq pt(x)$ |
+| `r = x.m(a)` | for each $o \in pt(x)$: find the target method from the class of $o$; $o$ flows into `this`, $pt(a)$ into the parameter, the returned value into $pt(r)$ |
+
+Example:
+
+```java
+A a = new A();     // o1
+B b = new B();     // o2
+A c = a;
+c.f = b;
+Object d = a.f;
+```
+
+The result is $pt(a) = pt(c) = \{o_1\}$, $pt(b) = pt(o_1.f) = pt(d) = \{o_2\}$. So `a` and `c` are aliases, and the analysis knows that `d` can be the `B` object although `a.f` was never written through the name `a`.
+
+**The graph view.** Build a **Pointer Flow Graph (PFG)**: nodes are pointers (variables and object fields), and an edge $s \to t$ means "everything in $pt(s)$ must also be in $pt(t)$". Solving is like a transitive closure with a **worklist**:
+
+1. Take a pointer and the new objects waiting for it.
+2. Add only the difference to its points-to set.
+3. Push that difference along its outgoing edges.
+4. The new objects may create **new edges** (for loads and stores) and **new call targets**.
+5. Repeat until the worklist is empty.
+
+You can see these steps in `analyze()` and `propagate()` in Tai-e's `DefaultSolver`. The worst-case cost is roughly cubic in program size, which is why the data structures matter so much (Figure 2).
+
+**Call graph.** For `animal.speak()`, the target depends on the runtime class of the object. So you need points-to information to build the call graph, and you need the call graph to know which code to analyze for points-to information. Good frameworks compute both together (**on-the-fly call graph construction**).
+
+**Context sensitivity** improves precision:
+
+```java
+Object x = id(new A());   // o1
+Object y = id(new B());   // o2
+// where: Object id(Object p) { return p; }
+```
+
+A context-insensitive analysis merges both calls and reports $pt(x) = pt(y) = \{o_1, o_2\}$. Analyzing `id` separately per call site gives $pt(x) = \{o_1\}$ and $pt(y) = \{o_2\}$. This is what the "Context Manager" in Section 3.1 controls.
+
+**Precision versus soundness.** By Rice's theorem, no analysis can answer such behavioral questions exactly for all programs. So analyses usually **over-approximate**: they may report something that never happens (a false positive) in order to miss as little as possible. In practice Java features such as reflection and native code still cause misses, which is why Table 1 measures **recall**.
+
+### Why should these be framework APIs?
+
+- **Nearly every client needs them.** Null-pointer and dead-code detection rely on the CFG and data flow. Taint analysis and race detection rely on points-to information and the call graph.
+- **They are hard to build correctly.** Parsing bytecode, handling exceptions, reflection, lambdas and native methods, and scaling to the JDK is far more work than a typical bug detector.
+- **They separate concerns.** You focus on your question ("what is tainted?"), and the framework answers the generic ones ("what runs next?", "who points to what?").
+- **Their design affects your code.** This is the paper's main point: correct results are not enough if the API is painful to use (Figure 1).
+
+In Tai-e, using them looks roughly like this:
+
+```java
+// inside a method-level analysis, given the method's IR
+CFG<Stmt> cfg = ir.getResult(CFGBuilder.ID);
+
+PointerAnalysisResult pta = World.get().getResult(PointerAnalysis.ID);
+Set<Obj> objs = pta.getPointsToSet(someVar);
+boolean mayAlias = !Collections.disjoint(
+        pta.getPointsToSet(x), pta.getPointsToSet(y));
+```
+
+</details>
 ## CCS CONCEPTS
 
 - Software and its engineering → Automated static analysis.
@@ -53,6 +253,147 @@ We consider Soot, Wala, Doop, SpotBugs and Checker as they are all classic frame
 - Tai-e provides an effective pointer analysis system that is more extensible and efficient than other frameworks, making it easier to create various new pointer analysis algorithms.
 - Tai-e introduces a novel analysis plugin system to easily develop and integrate new analysis (that interacts with pointer analysis) like taint analysis and exception analysis, etc.
 <!-- TODO: This is very important!, without getting into to much information and on a general perspective but still with some details, explain to me about the 3 main invitions of tai-e, meaning the usage-friendly IR, the pointer analysis system and the plugin system -->
+<details style="color:blue;">
+
+<summary>
+In Depth --- Tai-e's three signature designs: the usage-friendly IR, the pointer analysis system and the analysis plugin system
+</summary>
+<p style="color:red;">
+Q: In general terms, but with some detail, what are Tai-e's three main novel designs?
+</p>
+
+The three fit together as layers: **the IR describes the program, the pointer analysis computes who points to what over that IR, and the plugin system lets you influence and observe that computation.** The paper presents them as examples of its novel designs, on top of the good ideas it borrows from other frameworks (the HGDC principle).
+
+### 1. The usage-friendly IR
+
+**Problem:** in other frameworks, you spend code on finding out what you are holding. In Figure 1, Soot needs `instanceof` checks and casts, and WALA gives you integer indexes that must be looked up elsewhere.
+
+**Tai-e's choices:**
+
+- **A specific class per statement kind.** A binary operation is a `Binary`, not a generic assignment that you have to inspect.
+- **Precise return types.** `binary.getRValue()` returns a `BinaryExp`, and its operands are `Var`s, so no casting is needed.
+- **Everything about a variable lives in `Var`:** name, type and constant value.
+- **A variable knows its related statements.** This is very useful for pointer analysis.
+
+The last point is easy to underestimate. When the solver learns that variable `v` points to a new object, it must handle every `v.f = ...`, `... = v.f`, `v[i]` and `v.m()`. In Tai-e it simply asks the variable, without scanning the method. Simplified from `DefaultSolver`:
+
+```java
+for (StoreField store : var.getStoreFields()) {   // all "var.f = from"
+    // add a pointer flow edge: from -> o.f, for each newly found object o
+}
+```
+
+The benefit is shorter code that is easier to read and debug. The price is that the IR has more types to learn than a minimal one.
+
+### 2. The pointer analysis system
+
+The core algorithm is **not** new: like the other frameworks, Tai-e uses Andersen's algorithm. The contribution is in how it is engineered. The paper lists four design points (points-to representation, context manager, heap manager, solver) and discusses the first two.
+
+**a) Compact points-to sets.** There is one set per pointer (per context), so there can be a very large number of them. Small sets are stored in an array. Large sets use a "virtual memory"-like sparse bit set. In Figure 2, object number $i$ lives in chunk $\lfloor i / 256 \rfloor$, at bit $i \bmod 256$:
+
+```
+{O20, O100, O3990, O3993}
+
+page table (16 entries of 32 bits)
+  entry 0  ──> 256-bit chunk: bits 20 and 100
+  entries 1..14 = empty
+  entry 15 ──> 256-bit chunk: bits 150 and 153
+```
+
+That costs $16 \times 32 + 2 \times 256 = 1024$ bits instead of 4096. The real design uses two levels, and the paper reports 23% memory saved on average (up to 40%) for context-sensitive analysis. In the code, see `HybridBitSet` and `SparseBitSet` in `util/collection`.
+
+**b) Flexible context sensitivity.** You choose the kind (call-site, object or type), the length $k$, and separately the context length for heap objects, through an option such as `cs: 2-obj`. According to the paper:
+
+- **Doop** needs a separate implementation for each combination of lengths, because of Datalog's limits.
+- **WALA** lets you configure method contexts, but heap contexts are inherited from them.
+- **Tai-e** treats the length as a parameter of one implementation.
+
+It also supports **selective context sensitivity**: spend the expensive precision only on the methods where it matters (approaches such as Zipper and Scaler).
+
+**c) Results (Table 1).** Tai-e has the highest recall (95.9% of dynamically reached methods, against 81.3% for Soot and 78.1% for Doop) and the fastest context-insensitive time (32.8 s). Read the speed claim with some care: in the 2-obj column Doop's average time is lower (334.8 s against 503.0 s), although Doop also reaches far fewer methods there, so it does less work.
+
+### 3. The analysis plugin system
+
+**Problem:** many analyses cannot simply run *after* pointer analysis, because they change its result. Consider reflection:
+
+```java
+Object v = c.newInstance();
+```
+
+Which object does `v` point to? It depends on what `c` points to, which only pointer analysis knows. And the new object may then enable further calls, so the two analyses must run **together**, until both reach a fixed point. Taint analysis, exception analysis and lambdas have the same need.
+
+**Solution:** essentially the **observer pattern** (Figure 3).
+
+```
+                 notifies: onNewPointsToSet, onNewCallEdge, onNewMethod
+     Solver  ───────────────────────────────────────────────────────>  Plugin
+     Solver  <───────────────────────────────────────────────────────  Plugin
+                 reacts: addPointsTo, addCallEdge, addPFGEdge, addStmts
+```
+
+You implement only the events you care about. You do not need to know how the solver works internally.
+
+**The taint example (Figure 4):**
+
+```java
+String s1 = x.source();    // 1
+s3 = s2.concat(s1);        // 2
+y.sink(s3);                // 3
+```
+
+1. A call edge to `source` appears. The plugin creates a fake "taint object" and adds it to $pt(s1)$.
+2. A call edge to `concat` appears. It is configured as a **taint transfer** from `s1` to `s3`, so the taint object is added to $pt(s3)$, including taint that arrives at `s1` later.
+3. When the solver finishes, `onFinish` checks whether any sink argument points to a taint object. `s3` does, so a leak is reported.
+
+The elegant idea is that **taint is represented as an ordinary object**, so the pointer analysis propagates it through copies, fields and calls for free.
+
+**A minimal plugin with the real API** (it says: whatever `create()` returns is a new object):
+
+```java
+public class FactoryPlugin implements Plugin {
+    private Solver solver;
+
+    @Override
+    public void setSolver(Solver solver) {
+        this.solver = solver;
+    }
+
+    @Override
+    public void onNewCallEdge(Edge<CSCallSite, CSMethod> edge) {
+        if (!edge.getCallee().getMethod().getName().equals("create")) {
+            return;
+        }
+        Invoke callSite = edge.getCallSite().getCallSite();
+        Var lhs = callSite.getLValue();
+        if (lhs != null) {
+            Obj obj = solver.getHeapModel().getMockObj(
+                    () -> "FactoryObj", callSite, lhs.getType());
+            solver.addVarPointsTo(
+                    edge.getCallSite().getContext(), lhs, obj);
+        }
+    }
+}
+```
+
+You register it through the `plugins` option of the `pta` analysis, with no change to the solver.
+
+**Paper versus current code:** Figures 3 and 4 are simplified. In the attached code:
+
+- The callbacks receive context-sensitive elements, for example `onNewPointsToSet(CSVar, PointsToSet)`.
+- Taint analysis is split into handlers (`SourceHandler`, `TransferHandler`, `SinkHandler`, ...).
+- Transfers are implemented by adding pointer flow edges (`TaintTransferEdge`) rather than by keeping the `transferVars` list of Figure 4. The solver then propagates later taint automatically.
+
+### Summary
+
+| Design | Pain it removes | Key idea |
+|---|---|---|
+| IR | Casts, type checks, indirect lookups | Specific types, rich `Var` |
+| Pointer analysis | Memory cost, rigid context sensitivity | Sparse bit sets, configurable contexts |
+| Plugin system | Needing to modify or deeply understand the solver | Events in, side-effect APIs out |
+
+In the authors' survey, all 16 respondents found the plugin system helpful. Keep in mind the limitation the paper itself admits: the participants came from the authors' own department, so some bias is possible.
+
+</details>
 
 The primary goal of Tai-e is to be developer-friendly, and the scheme to determine whether Tai-e achieves this goal is to evaluate feedback from analysis developers. Below, we list some examples.
 
