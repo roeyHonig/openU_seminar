@@ -17,7 +17,7 @@ In this work, we take a step forward by discussing the design trade-offs for the
 <details style="color:blue;">
 
 <summary>
-In Depth --- Intermediate representation, control flow graphs and points-to analysis: what they are, the math behind them, how they are built for Java, and why a framework must provide them
+<mark>In Depth --- Intermediate representation, control flow graphs and points-to analysis: what they are, the math behind them, how they are built for Java, and why a framework must provide them</mark>
 </summary>
 <p style="color:red;">
 Q: What are IR, CFG construction and points-to/alias analysis, how are they built for Java (from bytecode?), and why must a static analysis framework offer them as APIs?
@@ -212,7 +212,7 @@ Set<Obj> objs = pta.getPointsToSet(someVar);
 boolean mayAlias = !Collections.disjoint(
         pta.getPointsToSet(x), pta.getPointsToSet(y));
 ```
-
+</br><mark>end of In Depth</mark>
 </details>
 ## CCS CONCEPTS
 
@@ -256,7 +256,7 @@ We consider Soot, Wala, Doop, SpotBugs and Checker as they are all classic frame
 <details style="color:blue;">
 
 <summary>
-In Depth --- Tai-e's three signature designs: the usage-friendly IR, the pointer analysis system and the analysis plugin system
+<mark>In Depth --- Tai-e's three signature designs: the usage-friendly IR, the pointer analysis system and the analysis plugin system</mark>
 </summary>
 <p style="color:red;">
 Q: In general terms, but with some detail, what are Tai-e's three main novel designs?
@@ -392,7 +392,7 @@ You register it through the `plugins` option of the `pta` analysis, with no chan
 | Plugin system | Needing to modify or deeply understand the solver | Events in, side-effect APIs out |
 
 In the authors' survey, all 16 respondents found the plugin system helpful. Keep in mind the limitation the paper itself admits: the participants came from the authors' own department, so some bias is possible.
-
+</br><mark>end of In Depth</mark>
 </details>
 
 The primary goal of Tai-e is to be developer-friendly, and the scheme to determine whether Tai-e achieves this goal is to evaluate feedback from analysis developers. Below, we list some examples.
