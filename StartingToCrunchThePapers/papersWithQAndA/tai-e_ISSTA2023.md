@@ -300,7 +300,7 @@ page table (16 entries of 32 bits)
   entry 15 ──> 256-bit chunk: bits 150 and 153
 ```
 
-That costs $16 \times 32 + 2 \times 256 = 1024$ bits instead of 4096. The real design uses two levels, and the paper reports 23% memory saved on average (up to 40%) for context-sensitive analysis. In the code, see `HybridBitSet` and `SparseBitSet` in `util/collection`.
+That costs $$16 \times 32 + 2 \times 256 = 1024$$ bits instead of 4096. The real design uses two levels, and the paper reports 23% memory saved on average (up to 40%) for context-sensitive analysis. In the code, see `HybridBitSet` and `SparseBitSet` in `util/collection`.
 
 **b) Flexible context sensitivity.** You choose the kind (call-site, object or type), the length $k$, and separately the context length for heap objects, through an option such as `cs: 2-obj`. According to the paper:
 
@@ -497,7 +497,7 @@ Moreover, Tai-e introduces a few new IR designs to make it more accessible for c
 > *"You can hardly directly get the information via many of Wala's APIs (for IR, class hierarchy, etc.). It often requires multiple APIs to be used jointly, resulting in lengthy code; but you can basically get the target information directly via various of Tai-e's APIs."*
 
 > *"Tai-e offers a simpler representation of IR statements. Compared with other analysis tools, we can implement analysis algorithms based on Tai-e's IR with more concise code, which also increases the readability and facilitates code maintenance for team members."*
-
+<!-- TODO: I need some detailed explanation about the processing of the binary statement we see in future 1 through out the different frameworks. First of all what is the binary statement they all process, is it the x = y + z , meaning an assignment statement, and if so what about the right hand side, isn't that also a statement?, the addition?, what exactly are these methods do, what is the processing they do and for what?, what are the terms inside the processing methods, for example is las shorts for left-hand side? . I can see the tai-e is much shorter then wala that is shorter then Soot but I need to understand in more details what is heaping here -->
 ## 3 FUNDAMENTAL ANALYSES
 
 Static analysis approximates how abstracted data flows along the control structure of a program according to the language semantics and runtime environment. Accordingly, a static analysis framework should offer fundamental facilities to produce such control structures like control flow and call graphs (which are analysis-friendly structures that enable classic graph-based analysis algorithms) to develop various data flow analyses; besides, we need a pointer analysis to compute abstractions of the possible values/relations of pointer variables (points-to/alias information) in a program that are required by many other fundamental analyses and clients [60, 65]. In this section, we introduce what design choices are made by different frameworks for these two fundamental facilities: pointer analysis and control/data flow analysis, and explain how Tai-e is inspired by and differs from classic frameworks in designing them.

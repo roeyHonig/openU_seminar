@@ -85,3 +85,4 @@ Don'y write your answers outside of the </> Markdown code snippet!
 By the way, it could be that you are doing this task as part of multiple iterations, and that you will find comment tags with TODO and questions that have already been answered, and that you will see the details tag with the answer below them.
 In that case, you can safely ignore this question / todo tag and move on to the next one.
 Another thing is, please ignore any <!-- TODO: placeholder comment --> tag—it's just a copy-paste template, not a real question.
+Another thing, please prefer to use black code approach of double $$ sign for math expressions like $$16 \times 32 + 2 \times 256 = 1024$$ instead of a single inline $16 \times 32 + 2 \times 256 = 1024$ cause it doesn't always renders very good
