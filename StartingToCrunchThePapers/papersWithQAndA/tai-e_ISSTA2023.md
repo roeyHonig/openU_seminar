@@ -498,6 +498,173 @@ Moreover, Tai-e introduces a few new IR designs to make it more accessible for c
 
 > *"Tai-e offers a simpler representation of IR statements. Compared with other analysis tools, we can implement analysis algorithms based on Tai-e's IR with more concise code, which also increases the readability and facilitates code maintenance for team members."*
 <!-- TODO: I need some detailed explanation about the processing of the binary statement we see in future 1 through out the different frameworks. First of all what is the binary statement they all process, is it the x = y + z , meaning an assignment statement, and if so what about the right hand side, isn't that also a statement?, the addition?, what exactly are these methods do, what is the processing they do and for what?, what are the terms inside the processing methods, for example is las shorts for left-hand side? . I can see the tai-e is much shorter then wala that is shorter then Soot but I need to understand in more details what is heaping here -->
+<details>
+
+<summary>
+<mark>In Depth --- What Figure 1 actually does: the binary statement, its parts, and how Soot, WALA and Tai-e let you read information from it</mark>
+</summary>
+<p>
+Q: In Figure 1, what exactly is the binary statement, what do the three methods do and why, what do the names inside them mean, and why is the code so different in length?
+</p>
+
+### 1. What is the "binary statement"?
+
+Yes, it is an **assignment statement** whose right-hand side is an operation with two operands:
+
+```
+x      =      y   +   z
+│             │   │   │
+│             │   │   └── operand 2
+│             │   └────── operator
+│             └────────── operand 1
+│             └───────┬───┘
+│              binary expression (right-hand side)
+└── left-hand side
+```
+
+The right-hand side `y + z` is **not** a statement. It is an **expression**:
+
+- An **expression** describes a value (`y + z`, `a.f`, `new A()`).
+- A **statement** is a unit of execution that does something (compute `y + z` *and store it* in `x`).
+
+So there is one statement, which contains one expression. The IR also guarantees at most one operation per statement. A Java line such as `x = a + b * 2;` is split into several statements:
+
+```
+c = 2;
+t = b * c;
+x = a + t;
+```
+
+### 2. What do these methods do?
+
+Almost nothing, on purpose. Each method receives one binary statement and **only extracts information from it**:
+
+1. the left-hand side variable,
+2. the **name** of the first operand,
+3. the **type** of the first operand,
+4. the **constant value** of the second operand, if it has one.
+
+The results are stored in local variables and never used. Figure 1 is not a real analysis. It is the "reading the input" part that almost any analysis needs before it can do its real work, so it is a fair place to compare the APIs.
+
+### 3. The terms used in the code
+
+| Term | Meaning |
+|---|---|
+| `lhs` | **L**eft-**h**and **s**ide: the variable that receives the result (`x`) |
+| `rightOp`, `RValue` | The right-hand side: what is being assigned (`y + z`) |
+| `leftOp`, `LValue` | Another name for the left-hand side |
+| `binopExpr`, `BinaryExp` | Binary operation expression |
+| `op1`, `op2` | First and second **operand** (`y` and `z`) |
+| `name1`, `type1` | Name and type of the first operand |
+| `val2` | Constant value of the second operand |
+| `def` | The value **defined** (written) by the statement: `x` |
+| `use` | A value **used** (read) by the statement: `y`, `z` |
+| `ir` | The IR of the whole method containing the statement |
+
+### 4. Soot: "what did I get?"
+
+Soot has one `AssignStmt` for everything that contains `=`: `x = new A()`, `x = y.f`, `x = y`, `x = y + z`, and so on. So the method cannot assume it received a binary operation.
+
+```java
+Value rightOp = assign.getRightOp();      // some value, kind unknown
+if (rightOp instanceof BinopExpr) {       // check: is it a binary operation?
+    BinopExpr binopExpr = (BinopExpr) rightOp;      // cast
+    Local lhs = (Local) assign.getLeftOp();         // cast again
+```
+
+`Value` is a very general interface. Local variables, constants and expressions are all `Value`s. Therefore you keep asking which kind you have:
+
+- `op1` may be a variable or a constant, and only a `Local` has `getName()`. Hence the `instanceof Local` check.
+- `op2` may also be either, hence `instanceof Constant`.
+
+### 5. WALA: "here is a number, look it up"
+
+WALA already gives a precise class, `SSABinaryOpInstruction`, so no check is needed for the kind of statement. The difficulty is that operands are plain integers, called **value numbers**. WALA's IR is in SSA form (Static Single Assignment), where each value is defined once and gets its own number.
+
+```java
+int lhs = binary.getDef();     // the number of x
+int op1 = binary.getUse(0);    // the number of y
+int op2 = binary.getUse(1);    // the number of z
+```
+
+A number such as `3` tells you nothing by itself. Each property lives in a different place:
+
+| You want | You ask | Remark |
+|---|---|---|
+| Name | `ir.getLocalNames(binary.iIndex(), op1)` | `iIndex()` is the instruction's position. The result is an array, because a value can correspond to several source variables or to none |
+| Type | `TypeInference.make(ir, true).getType(op1)` | Types are computed by a separate component |
+| Constant | `ir.getSymbolTable()`, then `isConstant(op2)` and `getConstantValue(op2)` | The symbol table records which numbers are constants |
+
+So the code is not long because of casting, but because you must **learn and connect three other APIs**.
+
+### 6. Tai-e: "ask the object"
+
+```java
+Var lhs = binary.getLValue();
+BinaryExp binaryExp = binary.getRValue();
+Var op1 = binaryExp.getOperand1();
+Var op2 = binaryExp.getOperand2();
+```
+
+No checks and no casts are needed, thanks to how the class is declared:
+
+```java
+public class Binary extends AssignStmt<Var, BinaryExp> { ... }
+```
+
+The two type parameters say that the left side is always a `Var` and the right side is always a `BinaryExp`. The Java compiler therefore already knows the return types of `getLValue()` and `getRValue()`.
+
+Both operands are always `Var`s, and everything is available on the `Var` itself: `getName()`, `getType()`, `isConst()` and `getConstValue()`.
+
+What about `x = y + 5`? Tai-e first stores `5` in a temporary variable, so the operand is still a `Var`:
+
+```
+t = 5;        // t.isConst() is true
+x = y + t;
+```
+
+Note that `isConst()` is true **only** for such temporary variables. If your source says `int z = 0; x = y / z;`, then `z.isConst()` is false. Discovering that `z` is always 0 is the job of **constant propagation**, which is an analysis of its own.
+
+### 7. Why would an analysis process this at all?
+
+For example, to find a division by a literal zero, as in `x = y / 0`:
+
+```java
+void processBinary(Binary binary) {
+    BinaryExp exp = binary.getRValue();
+    Var divisor = exp.getOperand2();
+    if (exp.getOperator() == ArithmeticExp.Op.DIV
+            && divisor.isConst()
+            && divisor.getConstValue() instanceof IntLiteral literal
+            && literal.getValue() == 0) {
+        System.out.println("Division by zero: " + binary);
+    }
+}
+```
+
+Other analyses use the same information differently:
+
+- **Constant propagation:** if both operands are known constants, then `x` is a constant too.
+
+$$y = 2,\; z = 3 \;\Rightarrow\; x = y + z = 5$$
+
+- **Taint analysis:** if `y` or `z` holds untrusted data, then `x` may be treated as untrusted as well.
+- **Live variable analysis:** the statement defines `x` and uses `y` and `z`.
+
+### 8. Summary
+
+| | Soot | WALA | Tai-e |
+|---|---|---|---|
+| Statement type | General `AssignStmt` | Specific `SSABinaryOpInstruction` | Specific `Binary` |
+| An operand is | A `Value` (variable or constant) | An `int` | A `Var` |
+| Name, type, constant | From the object, after checks and casts | From three different places | From the `Var` |
+| Main burden | Type checks and casts | Indirect lookups | Little of either |
+
+One point of fairness: this example was chosen by Tai-e's authors to show a strength of their design. It demonstrates a real difference in API style, but a single snippet does not show that every task is shorter in Tai-e. The more specific design also means there are more statement classes to learn.
+
+</br><mark>end of In Depth</mark>
+</details>
+
 ## 3 FUNDAMENTAL ANALYSES
 
 Static analysis approximates how abstracted data flows along the control structure of a program according to the language semantics and runtime environment. Accordingly, a static analysis framework should offer fundamental facilities to produce such control structures like control flow and call graphs (which are analysis-friendly structures that enable classic graph-based analysis algorithms) to develop various data flow analyses; besides, we need a pointer analysis to compute abstractions of the possible values/relations of pointer variables (points-to/alias information) in a program that are required by many other fundamental analyses and clients [60, 65]. In this section, we introduce what design choices are made by different frameworks for these two fundamental facilities: pointer analysis and control/data flow analysis, and explain how Tai-e is inspired by and differs from classic frameworks in designing them.
